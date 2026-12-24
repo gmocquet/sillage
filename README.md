@@ -1,25 +1,22 @@
 # Sillage V2
 
-Lecteur de playlists Spotify dans le navigateur, avec une file d’attente, des repères de début de lecture et six morceaux de démonstration. La lecture utilise le Web Playback SDK dans l’onglet ouvert.
+[Ouvrir le lecteur](https://gmocquet.github.io/sillage/) · [Voir les vérifications et les déploiements](https://github.com/gmocquet/sillage/actions)
 
-## Essayer la démo
+Écoute les six morceaux de démonstration sans compte. Pour lire tes playlists dans cet onglet, choisis **Se connecter**. La lecture Spotify requiert un compte Premium et une application Spotify autorisée pour le Web Playback SDK et la Web API.
 
-Depuis la racine du dépôt, avec Python 3, lance le serveur local.
+Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), ajoute cette adresse de retour à ton application, barre oblique finale comprise.
 
-```sh
-python3 -m http.server 8000 --bind 127.0.0.1 --directory dist
+```text
+https://gmocquet.github.io/sillage/
 ```
 
-Ouvre [la démo](http://127.0.0.1:8000/) dans ton navigateur. La démo fonctionne sans compte. Le dossier `dist/` contient les fichiers prêts à servir.
+Utilise uniquement le Client ID public. Saisis ton mot de passe chez Spotify. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur.
 
-## Connecter Spotify
+## Publication
 
-1. Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), ouvre ton application et vérifie que Web API et Web Playback SDK sont activés. La lecture Spotify requiert un compte Premium.
-2. Ajoute l’adresse de retour exacte affichée par Sillage, barre oblique finale comprise. Pour la démo locale, utilise `http://127.0.0.1:8000/`. Conserve les adresses des autres installations.
-3. Dans Sillage, choisis **Se connecter**. Saisis le Client ID public et continue sur la page officielle de Spotify. Sillage utilise OAuth avec PKCE. Ne place ni mot de passe, ni Client Secret, ni jeton dans le dépôt.
-4. Choisis une playlist et lance un titre. Sur iPhone, ouvre Sillage directement dans Safari, puis touche **Lire ici** si le navigateur demande un geste supplémentaire.
+GitHub Actions vérifie les modules JavaScript et lance les tests sous Node.js 24 à chaque proposition de modification et à chaque mise à jour de la branche principale. Seul le contenu de `dist/` est déployé sur Pages après succès. Les tests simulent les échanges avec Spotify. Ils ne valident pas la sortie audio d’un appareil réel.
 
-## Développer et tester
+## Développement local
 
 Avec Node.js 24, depuis la racine du dépôt, exécute les deux commandes suivantes. Aucune installation de dépendances npm n’est nécessaire.
 
@@ -32,6 +29,4 @@ Modifie `src/playback.ts` et `src/account.ts` pour changer la lecture et le comp
 
 Les tests simulent les réponses de Spotify et les interactions du navigateur. Pour valider le son sur un appareil, lance un titre avec Spotify, écoute le démarrage et vérifie que le compteur avance, puis essaie la pause et la reprise.
 
-## Hébergement
-
-Sers le contenu de `dist/` à la racine d’un domaine HTTPS. La copie GitHub est indépendante du site en ligne. Aucun déploiement automatique n’est configuré dans ce dépôt.
+Pour ouvrir la démo, lance `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist` et ouvre [le lecteur local](http://127.0.0.1:8000/). Pour tester Spotify en local, ajoute aussi cette adresse de retour à ton application Spotify.

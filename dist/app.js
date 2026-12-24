@@ -61,17 +61,17 @@ function connect(message=''){
  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)
  const openExternally=embedded?
  '<div class="handoff"><strong>Ouvre Sillage V2 dans ton navigateur</strong><p>Utilise le même navigateur pour te connecter et écouter tes titres.</p>'+
- (ios&&location.protocol==='https:'?'<a class="cta secondary" rel="noreferrer" href="x-safari-https://'+escape(location.host)+'/">Ouvrir dans Safari</a>':'')+
+ (ios&&location.protocol==='https:'?'<a class="cta secondary" rel="noreferrer" href="x-safari-https://'+escape(auth.redirectURI.slice('https://'.length))+'">Ouvrir dans Safari</a>':'')+
  (window.self!==window.top?'<a class="cta" rel="noopener noreferrer" target="_blank" href="'+escape(auth.redirectURI)+'">Ouvrir dans le navigateur</a>':'')+
  '<button type="button" class="copyLink" id="copyLink">Copier le lien de Sillage V2</button></div>':''
- const setup='<p class="setup-intro">Dans le <a target="_blank" rel="noopener noreferrer" href="https://developer.spotify.com/dashboard">tableau de bord Spotify</a>, ouvre ton application Sillage. Ajoute cette adresse aux <strong>Redirect URIs</strong> en gardant celle de la V1, puis enregistre.</p>'+
+ const setup='<p class="setup-intro">Dans le <a target="_blank" rel="noopener noreferrer" href="https://developer.spotify.com/dashboard">tableau de bord Spotify</a>, ouvre ton application. Ajoute cette adresse aux <strong>Redirect URIs</strong> sans supprimer les autres, puis enregistre.</p>'+
  '<div class="copy"><code id="redirect" aria-label="Adresse de retour">'+escape(auth.redirectURI)+'</code><button id="copy" type="button">Copier</button></div>'
  modal('Connexion à Spotify',
  (message?'<p role="alert" class="error">'+escape(message)+'</p>':'')+openExternally+
  (window.self!==window.top?'':(
- (saved&&!auth.needsSetup()?'<details class="details"><summary>Adresse de retour de la V2</summary>'+setup+'</details>':setup)+
- '<form id="login"><label for="client">Client ID public</label><input id="client" class="field" placeholder="Colle le Client ID de la V1" autocapitalize="off" spellcheck="false" autocomplete="off" required value="'+escape(saved)+'">'+
- '<p class="sm">Sillage mémorise cet identifiant dans ce navigateur. Ton mot de passe se saisit uniquement chez Spotify.</p>'+
+ (saved&&!auth.needsSetup()?'<details class="details"><summary>Adresse de retour Spotify</summary>'+setup+'</details>':setup)+
+ '<form id="login"><label for="client">Client ID public</label><input id="client" class="field" placeholder="Colle ton Client ID Spotify" autocapitalize="off" spellcheck="false" autocomplete="off" required value="'+escape(saved)+'">'+
+ '<p class="sm">Sillage mémorise cet identifiant dans ce navigateur. Chaque personne retrouve ses propres playlists après connexion. Ton mot de passe se saisit uniquement chez Spotify.</p>'+
  '<p id="loginError" class="error" role="alert" hidden></p>'+
  '<button type="submit" class="cta"><span data-icon="spotify">'+icon('spotify')+'</span>Continuer avec Spotify</button></form>'+
  '<p class="setup-help">La lecture web nécessite Spotify Premium. Vérifie que <strong>Web API</strong> et <strong>Web Playback SDK</strong> sont activés dans ton application Spotify. Ne saisis jamais le Client Secret.</p>'+

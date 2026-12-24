@@ -1,5 +1,6 @@
 /* OAuth PKCE and Web API. Tokens stay in this tab. The pending login can be redeemed once in the same browser. */
-export const redirectURI = location.origin + '/';
+// The project directory is part of the OAuth callback on GitHub Pages.
+export const redirectURI = new URL('./', location.href || location.origin + '/').href;
 const CLIENT = 'sillage.spotify.client';
 const PENDING = 'sillage.spotify.login';
 const SESSION = 'sillage.spotify.session';
