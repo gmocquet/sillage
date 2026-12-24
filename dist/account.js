@@ -54,10 +54,16 @@ export class Account {
             this.setup(e.message);
         }
     }
+    signOut() {
+        this.close(auth.signOut);
+    }
     logout() {
+        this.close(auth.logout);
+    }
+    close(end) {
         ++this.serial;
         this.name = '';
-        auth.logout();
+        end();
         this.render();
         this.reset();
     }

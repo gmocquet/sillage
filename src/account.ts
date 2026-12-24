@@ -51,10 +51,14 @@ export class Account {
     try{await auth.authorize(auth.getClientId())}
     catch(e){this.render();this.setup((e as Error).message)}
   }
-  logout(){
+  // The user chose to leave: applies to every tab and to the next login.
+  signOut(){this.close(auth.signOut)}
+  // The session is no longer usable. Reconnecting can stay a single tap.
+  logout(){this.close(auth.logout)}
+  private close(end:()=>void){
     ++this.serial
     this.name=''
-    auth.logout()
+    end()
     // The local player can fail while returning to the demo. Remove the
     // account label and its accessible name before touching any media.
     this.render()
