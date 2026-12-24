@@ -55,7 +55,9 @@ export class Account {
     ++this.serial
     this.name=''
     auth.logout()
-    this.reset()
+    // The local player can fail while returning to the demo. Remove the
+    // account label and its accessible name before touching any media.
     this.render()
+    this.reset()
   }
 }

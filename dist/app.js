@@ -14,9 +14,13 @@ const amount=n=>n+' titre'+(n>1?'s':'')
 const spotifyUrl=(kind,id)=>'https://open.spotify.com/'+kind+'/'+encodeURIComponent(id)
 const clean=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').trim().toLowerCase()
 const bind=(id,fn)=>$(id).onclick=fn
-const demoMeta=[['Soleil rouge','Malo Rive'],['Palm Springs','June Atlas'],['Vertige','Nora Vale'],['Brume','Søren'],['Reflets','Alba Club'],['Nuit express','Studio Minuit']]
+// The signed-out view must be available even when waves.json fails to load.
+const demoMeta=[['Soleil rouge','Malo Rive',49.6],['Palm Springs','June Atlas',48.4293],['Vertige','Nora Vale',47.3143],['Brume','Søren',45.2363],['Reflets','Alba Club',53.0286],['Nuit express','Studio Minuit',45.2363]]
+const demo=demoMeta.map(([title,artist,duration],index)=>({
+ index,id:'demo'+index,title,artist,duration,cover:'covers/'+(index+1)+'.jpg',src:'audio/'+(index+1)+'.mp3'
+}))
 const tints=['153,54,23','33,60,130','137,26,38','69,93,76','83,59,135','133,63,20']
-let demo=[],list,order,live=false,playing=false,position=0,stamp=0,repeat=false,ended=false,playlistCache=null,toastTimer,dialogId=0
+let list,order,live=false,playing=false,position=0,stamp=0,repeat=false,ended=false,playlistCache=null,toastTimer,dialogId=0
 let nextPoll=0,boundaryPoll=0,started=false,srcId,loadId=0
 let starting=false,pendingAction=null,retryRequest=null
 const player=new Playback(syncWeb,onStale,notify,outputLabel,outputFailure)
@@ -39,11 +43,22 @@ function showError(message,back){
  bind('back',back||(()=>sheet.close()))
 }
 function resetSession(){
+ // Invalidate pending playlist loads and remove personal data synchronously.
+ ++dialogId
  playlistCache=null
  pendingAction=retryRequest=null
- player.destroy()
- if(live)openDemo()
  if(sheet.open)sheet.close()
+ body.replaceChildren()
+ $('modalTitle').textContent=''
+ $('retryPanel').hidden=true
+ $('retryReason').textContent=$('retryTitle').textContent=''
+ clearTimeout(toastTimer)
+ $('toast').hidden=true
+ $('toast').textContent=''
+ const wasLive=live
+ live=false
+ player.destroy()
+ if(wasLive)openDemo()
 }
 const account=new Account($('account'),$('accountText'),connect,accountMenu,resetSession)
 function accountMenu(name){
@@ -229,23 +244,16 @@ bind('info',()=>modal('Onde indicative','<p>Spotify ne fournit pas le signal aud
 
 function openDemo(index=0){
  const p=demoInfo(index)
- if(demo.length)setList(p,p.tracks)
+ setList(p,p.tracks)
 }
 function setList(p,tracks){
- ++loadId;audio.pause();starting=false;retryRequest=pendingAction=null;$('retryPanel').hidden=true
+ ++loadId;starting=false;retryRequest=pendingAction=null;$('retryPanel').hidden=true
  if(live||p.demo&&player.webId)player.destroy()
  else player.stopSync()
  applyCues(p,tracks)
  order=new Order(tracks);list=p;live=!p.demo;started=false;ended=false;repeat=false
  position=p.id==='demo-0'?15:cueTime(order.current);playing=false
- audio.loop=false
- if(live){
-  if(srcId){srcId=null;audio.removeAttribute('src');audio.load()}
-  player.init()
-  if(player.webError&&!retryRequest)retryTrack({target:order.copy(),at:position},player.webError)
- }
- else prepareAudio(order.current,position)
- $('query').value='';searchMode(false)
+ searchMode(false,false)
  $('deviceLabel').textContent=player.label
  $('playlist').textContent=p.name;$('demoTag').hidden=live
  $('change').title='Changer de playlist'
@@ -254,6 +262,15 @@ function setList(p,tracks){
  document.querySelector('.player').classList.toggle('live',live)
  summary();render()
  window.scrollTo(0,0)
+ // The old playlist has already left the screen, even if audio setup fails.
+ audio.pause()
+ audio.loop=false
+ if(live){
+  if(srcId){srcId=null;audio.removeAttribute('src');audio.load()}
+  player.init()
+  if(player.webError&&!retryRequest)retryTrack({target:order.copy(),at:position},player.webError)
+ }
+ else prepareAudio(order.current,position)
 }
 function summary(){
  if(!order)return
@@ -406,12 +423,12 @@ function options(song,past){
  if(song.cue)bind('editCue',()=>editCue(song,past))
  if($('first'))bind('first',()=>{sheet.close();editQueue(o=>o.first(song),'Prochain titre · '+song.title)})
 }
-function searchMode(open){
+function searchMode(open,redraw=true){
  $('searchBox').classList.toggle('active',open)
  $('search').setAttribute('aria-expanded',open)
  $('query').hidden=$('clear').hidden=!open
  if(open)$('query').focus()
- else{$('query').value='';if(order)renderRows()}
+ else{$('query').value='';if(redraw&&order)renderRows()}
 }
 bind('search',()=>searchMode(true));bind('clear',()=>searchMode(false))
 $('query').oninput=renderRows
@@ -424,14 +441,20 @@ bind('toTop',()=>window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-mo
 new IntersectionObserver(([entry])=>{$('mini').hidden=entry.boundingClientRect.bottom>0||entry.isIntersecting}).observe(document.querySelector('.player'))
 
 let requestedTime=0
-audio.addEventListener('loadedmetadata',()=>{
- if(!live&&order&&requestedTime>0&&Math.abs(audio.currentTime-requestedTime)>.5)audio.currentTime=requestedTime
-})
+function applyDemoPosition(){
+ if(live||!order||Math.abs(audio.currentTime-requestedTime)<.05)return
+ try{audio.currentTime=requestedTime}
+ catch{
+  // Some browsers reject seeking before metadata is available.
+  if(audio.readyState>0)notify('Position indisponible sur ce morceau de démo.')
+ }
+}
+audio.addEventListener('loadedmetadata',applyDemoPosition)
 function prepareAudio(song,at){
  requestedTime=at
  ++loadId
  if(song.id!==srcId){srcId=song.id;audio.src=song.src;audio.load()}
- audio.currentTime=at
+ applyDemoPosition()
 }
 function clock(){
  if(!order)return 0
@@ -700,17 +723,17 @@ setInterval(()=>{
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){draw();if(live){player.poll()}}})
 async function start(){
  const pending=new URLSearchParams(location.search).has('code')
- const login=auth.finishLogin().then(fresh=>({fresh}),error=>({error}))
+ const login=auth.finishLogin().then(()=>null,error=>error)
  if(pending)$('account').disabled=true
- try{
-  const data=await fetch('./audio/waves.json').then(res=>res.json())
-  demo=demoMeta.map(([title,artist],i)=>({...data[i],index:i,id:'demo'+i,title,artist,cover:'covers/'+(i+1)+'.jpg',src:'audio/'+(i+1)+'.mp3'}))
-  openDemo()
- }catch{notify('Impossible de charger la démo. Vérifie ta connexion.')}
- const {fresh,error}=await login
+ openDemo()
+ fetch('./audio/waves.json').then(res=>res.json()).then(data=>{
+  demo.forEach((track,i)=>{if(data[i]?.peaks?.length)track.peaks=data[i].peaks})
+  if(!live&&order)render()
+ }).catch(()=>{/* Keep the built-in demo and its indicative waves. */})
+ const error=await login
  account.render()
  if(error){connect(error.message);return}
- if(fresh||auth.authorized()){
+ if(auth.authorized()){
   account.refresh()
   player.init()
   library()
@@ -719,7 +742,7 @@ async function start(){
 addEventListener('pageshow',e=>{
  if(e.persisted){
   account.render()
-  if(!auth.authorized()&&live)resetSession()
+  if(!auth.authorized()&&(live||playlistCache||$('logout')||$('options')||$('progress')))resetSession()
   else if(auth.authorized())account.refresh()
   if($('login'))$('login').querySelector('button').disabled=false
  }

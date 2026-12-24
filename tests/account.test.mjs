@@ -37,7 +37,7 @@ function signedIn(expired=false){
     id:client,access:'sample-access',refresh:'sample-refresh',expires:Date.now()+(expired?-1:3600000)
   }))
 }
-function controls(){
+function controls(reset){
   const flags=new Set()
   const button={
     disabled:false,
@@ -45,7 +45,7 @@ function controls(){
     setAttribute(name,val){this[name]=val}
   }
   const text={textContent:''}, actions=[]
-  const account=new Account(button,text,()=>actions.push('setup'),name=>actions.push(['menu',name]),()=>actions.push('reset'))
+  const account=new Account(button,text,()=>actions.push('setup'),name=>actions.push(['menu',name]),reset??(()=>actions.push('reset')))
   return {account,button,text,actions,flags}
 }
 test('signed-out control reads Se connecter and opens first-use setup without network activity',async()=>{
@@ -55,6 +55,58 @@ test('signed-out control reads Se connecter and opens first-use setup without ne
   await button.onclick()
   assert.deepEqual(actions,['setup'])
   assert.equal(requests.length,0)
+})
+test('sign-out removes the profile from the header before a failing media reset',async()=>{
+  signedIn()
+  const {account,button,text,flags}=controls(()=>{
+    assert.equal(auth.authorized(),false)
+    assert.equal(auth.cachedName(),'')
+    assert.equal(text.textContent,'Se connecter')
+    assert.equal(button['aria-label'],'Se connecter à Spotify')
+    assert.equal(button.title,'Se connecter à Spotify')
+    assert.ok(!flags.has('connected'))
+    throw new DOMException('Cannot seek before metadata','InvalidStateError')
+  })
+  replies.push(Response.json({display_name:'Test'}))
+  await account.refresh()
+  assert.equal(text.textContent,'Test')
+  assert.throws(()=>account.logout(),{name:'InvalidStateError'})
+  assert.equal(text.textContent,'Se connecter')
+  assert.equal(controls().text.textContent,'Se connecter')
+  assert.equal(sessionStorage.getItem('sillage.spotify.name'),null)
+  assert.equal(sessionStorage.getItem(sessionKey),null)
+  assert.equal(auth.getClientId(),client)
+  assert.equal(requests.length,1)
+})
+test('a late playlist response cannot restore a signed-out library, including after reload',async()=>{
+  signedIn()
+  const {account,text}=controls()
+  const response=Promise.withResolvers()
+  replies.push(response.promise)
+  const lists=auth.playlists()
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(requests[0].url,api+'/playlists?limit=50&offset=0')
+  account.logout()
+  response.resolve(Response.json({items:[{id:'p',name:'Private fixture'}],next:null}))
+  await assert.rejects(lists,/Session Spotify fermée/)
+  assert.equal(text.textContent,'Se connecter')
+  const restored=await import('../dist/spotify.js?reload-after-logout')
+  assert.equal(restored.authorized(),false)
+  await assert.rejects(restored.playlists(),{status:401})
+  assert.equal(requests.length,1)
+})
+test('restoring an old page after logout clears a cached display name and its menu',async()=>{
+  signedIn()
+  const cached=controls()
+  replies.push(Response.json({display_name:'Ancien profil'}))
+  await cached.account.refresh()
+  assert.equal(cached.text.textContent,'Ancien profil')
+  controls().account.logout()
+  cached.account.render()
+  assert.equal(cached.text.textContent,'Se connecter')
+  assert.equal(cached.button.title,'Se connecter à Spotify')
+  assert.ok(!cached.flags.has('connected'))
+  assert.equal(auth.cachedName(),'')
 })
 test('GET /me supplies the label and account menu, and only the label is cached for reload',async()=>{
   signedIn()

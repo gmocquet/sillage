@@ -17,6 +17,7 @@ function draw(el){
  const big=el.id==='mainWave'
  canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale)
  const ctx=canvas.getContext('2d')
+ if(!ctx)return
  ctx.scale(scale,scale)
  const gap=big? (w<360?3.5:4) : (w<150?2.45:3.35)
  const count=Math.floor(w/gap), width=w/count, bar=width*(big?.64:.63)

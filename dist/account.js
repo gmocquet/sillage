@@ -58,7 +58,7 @@ export class Account {
         ++this.serial;
         this.name = '';
         auth.logout();
-        this.reset();
         this.render();
+        this.reset();
     }
 }
