@@ -101,7 +101,7 @@ function connect(message=''){
 function playlistRow(p,i){
  return '<button class="row playlist-choice '+(p.id===list?.id?'chosen':'')+'" data-index="'+i+'">'+
  (p.cover?'<img loading="lazy" alt="" src="'+escape(p.cover)+'">':icon('library'))+
- '<span class="song-text"><b>'+escape(p.name)+'</b><small>'+amount(p.total)+(p.demo?' · Démo':'')+'</small></span>'+
+ '<span class="song-text"><b>'+escape(p.name)+'</b><small>'+(p.total==null?'Nombre indisponible':amount(p.total))+(p.demo?' · Démo':'')+'</small></span>'+
  (p.id===list?.id?icon('check'):'')+'</button>'
 }
 function demoInfo(index=0){
@@ -109,13 +109,47 @@ function demoInfo(index=0){
  const [name,ids]=sets[index]
  return {id:'demo-'+index,name,total:ids.length,cover:'covers/'+(ids[0]+1)+'.jpg',demo:true,tracks:ids.map(i=>demo[i])}
 }
+// Only probe uncertain counts. Serialize requests, stop when the dialog
+// changes, and cap work even for accounts with many empty playlists.
+async function verifyCounts(items,key){
+ let remaining=8
+ const current=()=>sheet.open&&key===dialogId
+ for(const [i,p] of items.entries()){
+  if(p.total!=null)continue
+  if(!current()||!auth.authorized()||remaining===0)return
+  remaining--
+  const label=()=>$('options').querySelector('[data-index="'+i+'"] small')
+  const before=label()
+  if(before)before.textContent='Vérification…'
+  let total=null
+  try{total=await auth.playlistCount(p.id)}
+  catch(e){if(e.status===429||e.status===401||!e.status)remaining=0}
+  if(!current())return
+  p.total=total;p.verified=total!=null
+  const after=label()
+  if(after)after.textContent=total==null?'Nombre indisponible':amount(total)
+ }
+}
 async function library(refresh=false){
  const connected=auth.authorized()
  const key=modal('Mes playlists',connected?'<p role="status">Chargement des playlists…</p>':'')
  let error=''
- if(connected&&(refresh||!playlistCache)){
-  try{playlistCache=await auth.playlists()}
-  catch(e){error=e.message;account.render()}
+ if(connected){
+  try{
+   const fresh=await auth.playlists()
+   if(!sheet.open||key!==dialogId)return
+   if(!refresh){
+    // Reuse a verified count only for the exact same playlist revision.
+    const known=new Map((playlistCache||[]).map(p=>[p.id,p]))
+    for(const p of fresh){
+     const old=known.get(p.id)
+     if(p.snapshot&&p.snapshot===old?.snapshot&&old.verified){
+      p.total=old.total;p.verified=true
+     }
+    }
+   }
+   playlistCache=fresh
+  }catch(e){error=e.message;account.render()}
  }
  if(!sheet.open||key!==dialogId)return
  if(connected&&!auth.authorized()){account.logout();connect(error||'Ta session Spotify a expiré.');return}
@@ -133,6 +167,7 @@ async function library(refresh=false){
    $('options').innerHTML=items.map((p,i)=>clean(p.name).includes(q)?playlistRow(p,i):'').join('')||(q?'<p>Pas de résultat.</p>':'')
   }
   render()
+  if(!error)verifyCounts(items,key)
   if($('playlistQuery'))$('playlistQuery').oninput=render
   bind('refresh',()=>library(true))
   if($('again'))bind('again',()=>connect())
@@ -147,11 +182,17 @@ async function library(refresh=false){
  }
 }
 async function openPlaylist(p){
- if(live&&p.id===list.id){sheet.close();return}
+ if(live&&p.id===list.id&&p.snapshot===list.snapshot&&(p.total===list.total||(p.total==null&&p.snapshot))){sheet.close();return}
  const key=modal(p.name,'<p id="progress" role="status">Chargement des titres…</p>')
  try{
-  const tracks=await auth.loadTracks(p.id,(n,total)=>{if(dialogId===key&&$('progress'))$('progress').textContent=n+' sur '+total+' titres…'})
+  let rawCount=0
+  const tracks=await auth.loadTracks(p.id,(n,total)=>{
+   rawCount=n
+   if(dialogId===key&&$('progress'))$('progress').textContent=n+' sur '+Math.max(n,total)+' titres…'
+  })
   if(!sheet.open||key!==dialogId)return
+  // Count every playlist entry, including ones filtered out of playback.
+  p.total=rawCount;p.verified=true
   if(!tracks.length)throw new Error('Cette playlist ne contient aucun morceau disponible en streaming.')
   setList(p,tracks)
   sheet.close()
@@ -208,7 +249,7 @@ function setList(p,tracks){
 function summary(){
  if(!order)return
  const seconds=Math.floor(order.all.reduce((sum,t)=>sum+t.duration,0)), total=Math.floor(seconds/60)
- $('summary').textContent=amount(order.all.length)+(innerWidth<=380||live&&innerWidth<641?'':' · '+(total>=60?Math.floor(total/60)+' h ':'')+(total?(total%60)+' min':seconds+' s'))
+ $('summary').textContent=amount(live?list.total:order.all.length)+(innerWidth<=380||live&&innerWidth<641?'':' · '+(total>=60?Math.floor(total/60)+' h ':'')+(total?(total%60)+' min':seconds+' s'))
 }
 addEventListener('resize',summary)
 function render(){
@@ -454,7 +495,8 @@ function retryTrack(request,message){
  $('retryReason').textContent=message
  $('retryPanel').hidden=false
  updateRetry()
- if($('retryPanel').getBoundingClientRect().bottom<0)$('retryPanel').scrollIntoView({block:'center'})
+ const bounds=$('retryPanel').getBoundingClientRect()
+ if(bounds.top<0||bounds.bottom>innerHeight)$('retryPanel').scrollIntoView({block:'nearest'})
 }
 function retryHere(){
  if(!retryRequest||player.busy)return
@@ -500,7 +542,8 @@ function startTrack(target,at,{resume=false,msg='',automatic=false}={}){
   return
  }
  return webCommand(async()=>{
-  const context=target.custom||target.shuffled?null:session.id
+  // Explicit URIs avoid stale playlist contexts for short, recently edited lists.
+  const context=target.custom||target.shuffled||target.all.length<=100?null:session.id
   const tracks=[target.current,...target.next]
   const confirmed=resume?await player.resume(target.current,at):await player.play(tracks,at,context,automatic)
   if(list!==session||!player.listening)return

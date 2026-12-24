@@ -301,16 +301,35 @@ function cover(item) {
   return item?.images?.find(image => image?.url?.startsWith('https://'))?.url || '';
 }
 
+function itemsPath(id) {
+  if (!id || !/^[a-zA-Z0-9]+$/.test(id)) throw failure('Identifiant de playlist invalide.');
+  return '/playlists/' + id + '/items';
+}
+
 export function playlists() {
-  return pages('/me/playlists', playlist => playlist?.id && ({
-    id: playlist.id, name: playlist.name || 'Sans titre', cover: cover(playlist),
-    total: playlist.items?.total ?? playlist.tracks?.total ?? 0
-  }));
+  return pages('/me/playlists', playlist => {
+    if (!playlist?.id) return null;
+    // A missing or zero summary can disagree with the actual items endpoint.
+    const total = playlist.items?.total ?? playlist.tracks?.total;
+    return {
+      id: playlist.id, name: playlist.name || 'Sans titre', cover: cover(playlist),
+      snapshot: playlist.snapshot_id,
+      total: Number.isSafeInteger(total) && total > 0 ? total : null
+    };
+  });
+}
+
+// Read one entry, never the entire playlist, to verify an uncertain total.
+export async function playlistCount(id) {
+  const page = await api(itemsPath(id) + '?limit=1');
+  const count = Array.isArray(page?.items) ? page.items.length : null;
+  if (Number.isSafeInteger(page?.total) && page.total >= (count ?? 0)
+      && (!page.next || page.total > (count ?? 0))) return page.total;
+  return page?.next === null ? count : null;
 }
 
 export async function loadTracks(id, onProgress) {
-  if (!id || !/^[a-zA-Z0-9]+$/.test(id)) throw failure('Identifiant de playlist invalide.');
-  return pages('/playlists/' + id + '/items', (entry, position) => {
+  return pages(itemsPath(id), (entry, position) => {
     const track = entry?.item ?? entry?.track;
     if (!track?.id || !track.uri?.startsWith('spotify:track:') || (track.type && track.type !== 'track')
       || entry.is_local || track.is_local || track.is_playable === false || track.restrictions?.reason

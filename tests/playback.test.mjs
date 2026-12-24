@@ -175,11 +175,13 @@ async function setup(t, { userAgent = iphone, frozen = false, foreignTrack = fal
   }
   function assertLocalOnly() {
     assert.ok(!events.includes('fetch'), 'Code bypassed the mocked Spotify API')
-    for (const { path, url, method } of calls) {
+    for (const { path, url, method, payload } of calls) {
       assert.notEqual(url.pathname, '/me/player/devices', 'No device discovery is necessary')
       if (method === 'GET') continue
-      assert.equal(url.searchParams.get('device_id'), localId, 'Untargeted or remote command: ' + path)
-      assert.notEqual(url.pathname, '/me/player', 'No transfer to a different player')
+      if (url.pathname === '/me/player') {
+        assert.equal(method, 'PUT')
+        assert.deepEqual(payload, {device_ids:[localId], play:false}, 'Only this SDK can receive a transfer')
+      } else assert.equal(url.searchParams.get('device_id'), localId, 'Untargeted or remote command: ' + path)
     }
   }
   cleanup = () => { destroy(); assertLocalOnly() }
@@ -303,4 +305,74 @@ test('old SDK events cannot restart the player after sign out',async t=>{
   assert.equal(p.webId,'')
   assert.deepEqual(updates,[])
   assert.deepEqual(failed,[])
+})
+
+test('a web player silently paused on the right song resumes without relaunching the playlist', async t=>{
+  const {p,player,events,calls,settle}=await setup(t)
+  const original=globalThis.sillageTest.api
+  globalThis.sillageTest.api=async (...args)=>{
+    await original(...args)
+    player.setState(true,52000)
+  }
+  const pos=await settle(p.play([song],52,'mylist'))
+  assert.ok(pos>52 && p.listening)
+  assert.equal(events.filter(x=>x==='resume').length,1)
+  assert.equal(calls.length,1)
+})
+
+test('Safari refusing async resume leaves a local second tap without another Web API play',async t=>{
+  const {p,player,calls,settle}=await setup(t)
+  const original=globalThis.sillageTest.api
+  globalThis.sillageTest.api=async (...args)=>{
+    await original(...args)
+    player.setState(true,52000)
+  }
+  const resume=player.resume
+  player.resume=async()=>{throw new Error('NotAllowedError')}
+  await assert.rejects(settle(p.play([song],52,'mylist')),{kind:'gesture'})
+  assert.ok(p.canResumeHere(song,52))
+  player.resume=resume
+  await settle(p.resume(song,52))
+  assert.equal(calls.length,1)
+  assert.ok(p.listening)
+})
+
+for (const reason of ['no state','404']){
+  test('recovers '+reason+' once using only this SDK id and the actual track URIs',async t=>{
+    const {p,player,calls,settle}=await setup(t)
+    const original=globalThis.sillageTest.api
+    globalThis.sillageTest.api=async(...args)=>{
+      await original(...args)
+      if(calls.length===1){
+        player.hasTrack=false
+        if(reason==='404')throw Object.assign(new Error('Inactive'),{status:404})
+      }
+    }
+    const next={...song,uri:'spotify:track:second'}
+    const at=await settle(p.play([song,next],52,'mylist'))
+    assert.ok(at>52 && p.listening)
+    assert.deepEqual(calls.map(c=>c.url.pathname),['/me/player/play','/me/player','/me/player/play'])
+    assert.deepEqual(calls[2].payload,{uris:[song.uri,next.uri],position_ms:52000})
+  })
+}
+
+test('do not transfer or resume a disconnected tab after the user leaves',async t=>{
+  const {p,player,advance,calls}=await setup(t)
+  const original=globalThis.sillageTest.api
+  globalThis.sillageTest.api=async(...args)=>{await original(...args);player.hasTrack=false}
+  const error=assert.rejects(p.play([song],52,'mylist'),{cancelled:true})
+  await advance(650)
+  p.destroy()
+  await error
+  await advance(2000)
+  assert.equal(calls.length,1)
+})
+
+test('an ignored position_ms is corrected on the expected SDK track',async t=>{
+  const {p,player,settle,calls,events}=await setup(t)
+  const original=globalThis.sillageTest.api
+  globalThis.sillageTest.api=async(...args)=>{await original(...args);player.setState(true,0)}
+  assert.ok(await settle(p.play([song],52,'mylist'))>52)
+  assert.ok(events.some(e=>Array.isArray(e)&&e[0]==='seek'&&e[1]===52000))
+  assert.equal(calls.length,1)
 })

@@ -93,6 +93,9 @@
 <div id="toast" role="status" hidden></div>
 <audio id="sound" preload="auto" playsinline></audio>
 <noscript>Active JavaScript pour écouter ta playlist.</noscript>
-<script type="module" src="./app.js?v=20"></script>
+<script type="importmap">
+{"imports":{"./spotify.js":"./spotify.js?v=21","./playback.js":"./playback.js?v=21"}}
+</script>
+<script type="module" src="./app.js?v=21"></script>
 </body>
 </html>

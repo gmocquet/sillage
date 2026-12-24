@@ -4,7 +4,7 @@ const sleep = (ms)=>new Promise((resolve)=>setTimeout(resolve, ms));
 const cancelled = ()=>Object.assign(new Error('Commande annulée.'), {
         cancelled: true
     });
-const gesture = 'Touche « Lire ici » pour autoriser le son dans ce navigateur.';
+const gesture = 'Touche « Lire ici » pour autoriser le son dans cet onglet.';
 const disconnected = 'Le lecteur web est déconnecté. Réessaie dans cet onglet.';
 const near = (actual, expected, sent)=>actual >= expected - 2 && actual <= expected + (Date.now() - sent) / 1000 + 2;
 const tagged = (message, kind = 'retry')=>Object.assign(new Error(message), {
@@ -189,12 +189,14 @@ export class Playback {
         return !!(paused && paused.id === this.webId && Date.now() < paused.until && sameSong(song, paused.song) && Math.abs(paused.seconds - at) < 0.6);
     }
     play(list, at, playlistId, automatic = false) {
-        return this.start(list[0], at, playBody(list, at, playlistId), automatic);
+        return this.start(list[0], at, playBody(list, at, playlistId), automatic, list);
     }
     resume(song, at) {
         return this.start(song, at, null, false);
     }
-    async start(song, at, payload, automatic) {
+    async start(song, at, payload, automatic, list = [
+        song
+    ]) {
         if (automatic && (!this.listening || !this.webId)) throw cancelled();
         if (!this.webId || !this.sdk) {
             if (!this.loading && !this.webError) this.init();
@@ -213,9 +215,13 @@ export class Playback {
             timer = setTimeout(()=>reject(tagged('Le lecteur ne répond pas. Relance la lecture ici.')), 15500);
         });
         const execute = async ()=>{
-            const sent = Date.now();
+            let sent = Date.now();
             if (!automatic) {
                 try {
+                    try {
+                        const session = navigator.audioSession;
+                        if (session && session.type === 'auto') session.type = 'playback';
+                    } catch  {}
                     const activate = sdk.activateElement();
                     if (!payload) await Promise.all([
                         activate,
@@ -227,56 +233,123 @@ export class Playback {
                 }
                 check();
             }
-            if (payload) {
+            const path = '/me/player/play?device_id=' + encodeURIComponent(id);
+            let recovered = false;
+            const activateTab = async ()=>{
+                check();
+                recovered = true;
                 try {
-                    await api('/me/player/play?device_id=' + encodeURIComponent(id), 'PUT', payload);
+                    await api('/me/player', 'PUT', {
+                        device_ids: [
+                            id
+                        ],
+                        play: false
+                    });
+                    check();
+                    for (const wait of [
+                        120,
+                        240,
+                        480,
+                        700
+                    ]){
+                        await sleep(wait);
+                        check();
+                        const state = await sdk.getCurrentState();
+                        check();
+                        if (state && !state.loading) break;
+                    }
+                    sent = Date.now();
+                    await api(path, 'PUT', playBody(list, at));
+                    check();
                 } catch (e) {
-                    if (e.status === 404 && sdk === this.sdk) {
+                    check();
+                    if (e.status === 404) {
                         this.release();
                         this.output(this.label);
                     }
                     throw e;
                 }
+            };
+            if (payload) {
+                try {
+                    await api(path, 'PUT', payload);
+                } catch (e) {
+                    check();
+                    if (e.status !== 404 || automatic) throw e;
+                    await activateTab();
+                }
                 check();
             }
             let previous = null, paused = 0, matched = false, moving = false;
+            let triedResume = false, triesWithoutState = 0, corrected = false;
+            const requestGesture = ()=>{
+                this.pausedAt = {
+                    id,
+                    song,
+                    seconds: at,
+                    until: Date.now() + 60000
+                };
+                return tagged(gesture, 'gesture');
+            };
             for (const wait of [
-                130,
-                220,
-                350,
-                500,
+                100,
+                160,
+                240,
+                360,
+                540,
                 700,
-                1000,
-                1350,
-                1600,
-                1800
+                400,
+                480,
+                640,
+                950,
+                1250,
+                1700
             ]){
                 await sleep(wait);
                 check();
-                const state = snapshot(await sdk.getCurrentState());
+                const data = await sdk.getCurrentState();
                 check();
+                const state = snapshot(data);
+                if (!data && !matched && !recovered && payload && !automatic && !this.blocked) {
+                    if (++triesWithoutState >= 5) {
+                        await activateTab();
+                        triesWithoutState = 0;
+                    }
+                } else triesWithoutState = 0;
                 if (!state || state.loading || !sameSong(song, state)) {
                     previous = null;
                     paused = 0;
                     continue;
                 }
                 matched = true;
-                const close = near(state.seconds, at, sent);
-                if (state.paused && close) {
-                    if (++paused >= 3 || this.blocked) {
-                        this.pausedAt = {
-                            id,
-                            song,
-                            seconds: at,
-                            until: Date.now() + 60000
-                        };
-                        throw tagged(gesture, 'gesture');
+                if (!near(state.seconds, at, sent)) {
+                    if (!corrected && payload && Date.now() - sent >= 450) {
+                        corrected = true;
+                        await sdk.seek(ms(at));
+                        check();
+                        sent = Date.now();
                     }
-                } else paused = 0;
-                if (!state.playing || !close) {
                     previous = null;
+                    paused = 0;
                     continue;
                 }
+                if (state.paused) {
+                    previous = null;
+                    if (this.blocked) throw requestGesture();
+                    if (++paused < 2) continue;
+                    if (triedResume || !payload) throw requestGesture();
+                    triedResume = true;
+                    paused = 0;
+                    try {
+                        await sdk.resume();
+                    } catch  {
+                        check();
+                        throw requestGesture();
+                    }
+                    check();
+                    continue;
+                }
+                paused = 0;
                 moving = true;
                 if (previous !== null && state.seconds > previous + .04) return state.seconds;
                 previous = state.seconds;

@@ -42,7 +42,7 @@ declare global {
 }
 const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
 const cancelled=()=>Object.assign(new Error('Commande annulée.'),{cancelled:true})
-const gesture='Touche « Lire ici » pour autoriser le son dans ce navigateur.'
+const gesture='Touche « Lire ici » pour autoriser le son dans cet onglet.'
 const disconnected='Le lecteur web est déconnecté. Réessaie dans cet onglet.'
 const near=(actual:number, expected:number, sent:number)=>
   actual>=expected-2 && actual<=expected+(Date.now()-sent)/1000+2
@@ -198,12 +198,12 @@ export class Playback {
     return !!(paused&&paused.id===this.webId&&Date.now()<paused.until&&sameSong(song,paused.song)&&Math.abs(paused.seconds-at)<0.6)
   }
   play(list:Song[],at:number,playlistId?:string|null,automatic=false){
-    return this.start(list[0],at,playBody(list,at,playlistId),automatic)
+    return this.start(list[0],at,playBody(list,at,playlistId),automatic,list)
   }
   resume(song:Song,at:number){
     return this.start(song,at,null,false)
   }
-  private async start(song:Song,at:number,payload:ReturnType<typeof playBody>|null,automatic:boolean):Promise<number>{
+  private async start(song:Song,at:number,payload:ReturnType<typeof playBody>|null,automatic:boolean,list:Song[]=[song]):Promise<number>{
     if(automatic&&(!this.listening||!this.webId))throw cancelled()
     if(!this.webId||!this.sdk){
       // A late SDK load cannot inherit a browser gesture.
@@ -221,40 +221,97 @@ export class Playback {
       timer=setTimeout(()=>reject(tagged('Le lecteur ne répond pas. Relance la lecture ici.')),15500)
     })
     const execute=async()=>{
-      const sent=Date.now()
+      let sent=Date.now()
       // Keep these synchronous with the pointer/keyboard event, especially on iOS.
       if(!automatic){
         try{
+          // Safari exposes AudioSession on supported versions. Request music
+          // playback only during the gesture, not while browsing playlists.
+          try{
+            const session=(navigator as Navigator & {audioSession?:{type:string}}).audioSession
+            if(session&&session.type==='auto')session.type='playback'
+          }catch{/* optional browser API */}
           const activate=sdk.activateElement()
           if(!payload)await Promise.all([activate,sdk.resume()])
           else await activate
         }catch{throw tagged(gesture,'gesture')}
         check()
       }
-      if(payload){
-        try{await api('/me/player/play?device_id='+encodeURIComponent(id),'PUT',payload)}
-        catch(e){
-          if((e as {status?:number}).status===404&&sdk===this.sdk){this.release();this.output(this.label)}
+      const path='/me/player/play?device_id='+encodeURIComponent(id)
+      let recovered=false
+      // An acknowledged play request can leave a newly connected tab idle.
+      // Only recover on an explicit play, never at login or between automatic tracks.
+      const activateTab=async()=>{
+        check()
+        recovered=true
+        try{
+          await api('/me/player','PUT',{device_ids:[id],play:false})
+          check()
+          // Transfer is asynchronous. Let the tab receive its local session
+          // before sending the selected URIs, even if the old playlist was stale.
+          for(const wait of [120,240,480,700]){
+            await sleep(wait);check()
+            const state=await sdk.getCurrentState();check()
+            if(state&&!state.loading)break
+          }
+          sent=Date.now()
+          await api(path,'PUT',playBody(list,at))
+          check()
+        }catch(e){
+          check()
+          if((e as {status?:number}).status===404){this.release();this.output(this.label)}
           throw e
+        }
+      }
+      if(payload){
+        try{await api(path,'PUT',payload)}
+        catch(e){
+          check()
+          if((e as {status?:number}).status!==404||automatic)throw e
+          await activateTab()
         }
         check()
       }
       let previous:number|null=null, paused=0, matched=false, moving=false
-      for(const wait of [130,220,350,500,700,1000,1350,1600,1800]){
+      let triedResume=false, triesWithoutState=0, corrected=false
+      const requestGesture=()=>{
+        this.pausedAt={id,song,seconds:at,until:Date.now()+60000}
+        return tagged(gesture,'gesture')
+      }
+      for(const wait of [100,160,240,360,540,700,400,480,640,950,1250,1700]){
         await sleep(wait);check()
-        const state=snapshot(await sdk.getCurrentState());check()
+        const data=await sdk.getCurrentState();check()
+        const state=snapshot(data)
+        if(!data&&!matched&&!recovered&&payload&&!automatic&&!this.blocked){
+          if(++triesWithoutState>=5){await activateTab();triesWithoutState=0}
+        }else triesWithoutState=0
         if(!state||state.loading||!sameSong(song,state)){
           previous=null;paused=0;continue
         }
         matched=true
-        const close=near(state.seconds,at,sent)
-        if(state.paused&&close){
-          if(++paused>=3||this.blocked){
-            this.pausedAt={id,song,seconds:at,until:Date.now()+60000}
-            throw tagged(gesture,'gesture')
+        if(!near(state.seconds,at,sent)){
+          // Some mobile starts load the right recording but lose position_ms.
+          if(!corrected&&payload&&Date.now()-sent>=450){
+            corrected=true
+            await sdk.seek(ms(at));check()
+            sent=Date.now()
           }
-        }else paused=0
-        if(!state.playing||!close){previous=null;continue}
+          previous=null;paused=0;continue
+        }
+        if(state.paused){
+          previous=null
+          if(this.blocked)throw requestGesture()
+          if(++paused<2)continue
+          if(triedResume||!payload)throw requestGesture()
+          // Only resume a confirmed local load of the requested track and cue.
+          // If the browser requires a fresh gesture, leave the track cued.
+          triedResume=true
+          paused=0
+          try{await sdk.resume()}catch{check();throw requestGesture()}
+          check()
+          continue
+        }
+        paused=0
         moving=true
         if(previous!==null&&state.seconds>previous+.04)return state.seconds
         previous=state.seconds
