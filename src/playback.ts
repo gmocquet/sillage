@@ -1,0 +1,350 @@
+// The SDK is the only output. Never discover other devices, never issue a
+// transport command without the id supplied by this page's 'ready' event.
+import {api, token} from './spotify.js'
+
+type Song = {
+  uri: string, originalUri?: string, title?: string, artist?: string,
+  duration?: number, position?: number
+}
+type State = {
+  position: number, paused: boolean, loading?: boolean, duration?: number,
+  track_window?: {current_track?: {
+    id?: string, uri?: string, name?: string, artists?: {name: string}[],
+    linked_from?: {uri?: string}, duration_ms?: number
+  }}
+}
+type Sample = Song & {seconds: number, paused: boolean, playing: boolean, loading: boolean}
+interface Events {
+  ready: {device_id: string}
+  not_ready: {device_id?: string} | undefined
+  player_state_changed: State | null
+  autoplay_failed: void
+  playback_error: unknown
+  initialization_error: unknown
+  authentication_error: unknown
+  account_error: unknown
+}
+interface Player {
+  connect(): Promise<boolean>
+  disconnect(): void
+  addListener<K extends keyof Events>(name:K, fn:(data:Events[K])=>void): void
+  getCurrentState(): Promise<State|null>
+  activateElement(): Promise<void>
+  pause(): Promise<void>
+  resume(): Promise<void>
+  seek(ms:number): Promise<void>
+}
+declare global {
+  interface Window {
+    Spotify?: {Player:new (opts:{name:string,volume:number,getOAuthToken:(callback:(access:string)=>void)=>void})=>Player}
+    onSpotifyWebPlaybackSDKReady?: ()=>void
+  }
+}
+const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
+const cancelled=()=>Object.assign(new Error('Commande annulée.'),{cancelled:true})
+const gesture='Touche « Lire ici » pour autoriser le son dans ce navigateur.'
+const disconnected='Le lecteur web est déconnecté. Réessaie dans cet onglet.'
+const near=(actual:number, expected:number, sent:number)=>
+  actual>=expected-2 && actual<=expected+(Date.now()-sent)/1000+2
+const tagged=(message:string,kind='retry')=>Object.assign(new Error(message), {kind})
+const ms=(seconds:number)=>Math.max(0,Math.round(seconds*1000))
+
+export function sameSong(song?:Song|null, state?:Song|null):boolean {
+  if(!state||!song)return false
+  if(state.uri===song.uri||state.originalUri===song.uri||
+    (song.originalUri&&(state.uri===song.originalUri||state.originalUri===song.originalUri)))return true
+  return !!(song.title&&song.artist&&state.title===song.title&&state.artist===song.artist&&
+     state.duration&&song.duration&&Math.abs(state.duration-song.duration)<2)
+}
+export function playBody(tracks:Song[],seconds:number,playlistId?:string|null){
+  const first=tracks[0], position_ms=ms(seconds)
+  if(playlistId && Number.isInteger(first.position) && first.position! >= 0)
+    return {context_uri:'spotify:playlist:'+playlistId,offset:{position:first.position},position_ms}
+  return {uris:tracks.slice(0,100).map(s=>s.uri),position_ms}
+}
+function snapshot(data:State|null):Sample|null{
+  const item=data?.track_window?.current_track
+  const uri=item?.uri||(item?.id?'spotify:track:'+item.id:null)
+  if(!item||!data||!uri||!Number.isFinite(data.position))return null
+  return {uri, originalUri:item.linked_from?.uri, title:item.name,
+    artist:item.artists?.map(a=>a.name).join(', '), duration:(item.duration_ms||data.duration||0)/1000,
+    seconds:data.position/1000, paused:data.paused, playing:!data.paused&&!data.loading, loading:!!data.loading}
+}
+
+export class Playback {
+  private sdk:Player|null=null
+  private loading:Promise<void>|null=null
+  private finishSetup:(()=>void)|null=null
+  private epoch=0
+  private command=0
+  private interrupt:((error:Error)=>void)|null=null
+  private pausedAt:{id:string,song:Song,seconds:number,until:number}|null=null
+  private blocked=false
+  private misses=0
+  private ignoreUntil=0
+  private update:(value:Sample)=>void
+  private stale:()=>void
+  private notify:(message:string)=>void
+  private output:(name:string)=>void
+  private failed:(message:string)=>void
+  webId=''
+  webError=''
+  issue=''
+  busy=false
+  listening=false
+  polling=false
+  constructor(update:(s:Sample)=>void,stale:()=>void,notify:(message:string)=>void,output:(name:string)=>void,failed:(message:string)=>void){
+    this.update=update
+    this.stale=stale
+    this.notify=notify
+    this.output=output
+    this.failed=failed
+  }
+  get label(){
+    if(this.webError)return 'Lecteur indisponible'
+    if(!this.webId)return this.loading?'Préparation du lecteur…':'Ce navigateur'
+    return /Safari\//.test(navigator.userAgent)&&!/CriOS|FxiOS|EdgiOS|Chrome|Android/.test(navigator.userAgent)
+      ?'Dans Safari':'Dans ce navigateur'
+  }
+  init():Promise<void>{
+    if(this.loading)return this.loading
+    const epoch=++this.epoch
+    const current=()=>this.epoch===epoch
+    this.issue=this.webError=''
+    let done!:()=>void
+    const ready=this.loading=new Promise<void>(resolve=>{done=resolve})
+    const error=(message:string,kind='retry')=>{
+      if(!current())return
+      this.webError=message
+      this.issue=kind
+      const wasPlaying=this.listening
+      this.interrupt?.(tagged(message,kind))
+      this.release()
+      this.output(this.label)
+      if(wasPlaying)this.failed(message)
+    }
+    const timer=setTimeout(()=>error('Le lecteur met trop de temps à se connecter. Vérifie le réseau et réessaie.'),16000)
+    this.finishSetup=()=>{clearTimeout(timer);done()}
+    const launch=()=>{
+      if(!current()||this.sdk)return
+      try{
+        const sdk=this.sdk=new window.Spotify!.Player({
+          name:'Sillage V2 · Navigateur', volume:0.8,
+          getOAuthToken:cb=>{token().then(access=>{if(current())cb(access)}).catch(e=>
+            error(e.message||'Reconnecte ton compte Spotify.',e.status===401?'auth':'retry'))}
+        })
+        sdk.addListener('ready',({device_id})=>{
+          if(!current()||!device_id)return
+          if(this.webId&&this.webId!==device_id){
+            this.stopSync()
+            this.stale()
+          }
+          this.webId=device_id
+          this.finishSetup?.()
+          this.output(this.label)
+        })
+        sdk.addListener('not_ready',data=>{
+          if(data?.device_id&&this.webId&&data.device_id!==this.webId)return
+          error(disconnected)
+        })
+        sdk.addListener('player_state_changed',state=>{
+          if(!current())return
+          if(this.pausedAt&&(!state?.paused||!sameSong(this.pausedAt.song,snapshot(state))))this.pausedAt=null
+          this.sample(state)
+        })
+        sdk.addListener('autoplay_failed',()=>{
+          if(!current())return
+          this.blocked=true
+          // During a start, wait for the SDK to identify the paused track.
+          if(this.listening&&!this.interrupt){this.stopSync();this.failed(gesture)}
+        })
+        sdk.addListener('playback_error',()=>error('Spotify a interrompu la lecture dans ce navigateur. Réessaie ici.'))
+        sdk.addListener('initialization_error',()=>error('Ce navigateur ne permet pas la lecture protégée. Ouvre la page directement dans Safari ou Chrome et autorise les contenus protégés.','drm'))
+        sdk.addListener('account_error',()=>error('Le lecteur web nécessite un compte Spotify Premium.','auth'))
+        sdk.addListener('authentication_error',()=>error('Spotify a refusé la connexion au lecteur. Reconnecte-toi.','auth'))
+        sdk.connect().then(ok=>{if(!ok)error(disconnected)}).catch(()=>error(disconnected))
+      }catch{error('Impossible de préparer le lecteur Spotify dans ce navigateur.')}
+    }
+    this.output(this.label)
+    if(window.Spotify?.Player)launch()
+    else{
+      window.onSpotifyWebPlaybackSDKReady=launch
+      const script=document.createElement('script')
+      script.src='https://sdk.scdn.co/spotify-player.js'
+      script.async=true
+      script.onerror=()=>error('Le lecteur Spotify n’a pas pu se charger. Vérifie le réseau et les bloqueurs de contenu.')
+      document.head.appendChild(script)
+    }
+    return ready
+  }
+  private release(){
+    ++this.epoch
+    const sdk=this.sdk
+    this.finishSetup?.()
+    this.finishSetup=null
+    this.loading=null
+    this.sdk=null
+    this.pausedAt=null
+    this.listening=false
+    this.webId=''
+    try{sdk?.disconnect()}catch{}
+  }
+  private local(){
+    if(!this.sdk||!this.webId)throw tagged(this.webError||disconnected,this.issue||'retry')
+    return this.sdk
+  }
+  canResumeHere(song:Song,at:number){
+    const paused=this.pausedAt
+    return !!(paused&&paused.id===this.webId&&Date.now()<paused.until&&sameSong(song,paused.song)&&Math.abs(paused.seconds-at)<0.6)
+  }
+  play(list:Song[],at:number,playlistId?:string|null,automatic=false){
+    return this.start(list[0],at,playBody(list,at,playlistId),automatic)
+  }
+  resume(song:Song,at:number){
+    return this.start(song,at,null,false)
+  }
+  private async start(song:Song,at:number,payload:ReturnType<typeof playBody>|null,automatic:boolean):Promise<number>{
+    if(automatic&&(!this.listening||!this.webId))throw cancelled()
+    if(!this.webId||!this.sdk){
+      // A late SDK load cannot inherit a browser gesture.
+      if(!this.loading&&!this.webError)this.init()
+      throw tagged(this.webError||'Le lecteur se prépare. Touche Lecture dès qu’il est prêt.',this.issue||'prepare')
+    }
+    const sdk=this.sdk, id=this.webId
+    this.stopSync()
+    this.blocked=false
+    const command=this.command
+    const check=()=>{if(command!==this.command||sdk!==this.sdk||id!==this.webId)throw cancelled()}
+    let timer:ReturnType<typeof setTimeout>|undefined
+    const interrupted=new Promise<never>((_,reject)=>{
+      this.interrupt=reject
+      timer=setTimeout(()=>reject(tagged('Le lecteur ne répond pas. Relance la lecture ici.')),15500)
+    })
+    const execute=async()=>{
+      const sent=Date.now()
+      // Keep these synchronous with the pointer/keyboard event, especially on iOS.
+      if(!automatic){
+        try{
+          const activate=sdk.activateElement()
+          if(!payload)await Promise.all([activate,sdk.resume()])
+          else await activate
+        }catch{throw tagged(gesture,'gesture')}
+        check()
+      }
+      if(payload){
+        try{await api('/me/player/play?device_id='+encodeURIComponent(id),'PUT',payload)}
+        catch(e){
+          if((e as {status?:number}).status===404&&sdk===this.sdk){this.release();this.output(this.label)}
+          throw e
+        }
+        check()
+      }
+      let previous:number|null=null, paused=0, matched=false, moving=false
+      for(const wait of [130,220,350,500,700,1000,1350,1600,1800]){
+        await sleep(wait);check()
+        const state=snapshot(await sdk.getCurrentState());check()
+        if(!state||state.loading||!sameSong(song,state)){
+          previous=null;paused=0;continue
+        }
+        matched=true
+        const close=near(state.seconds,at,sent)
+        if(state.paused&&close){
+          if(++paused>=3||this.blocked){
+            this.pausedAt={id,song,seconds:at,until:Date.now()+60000}
+            throw tagged(gesture,'gesture')
+          }
+        }else paused=0
+        if(!state.playing||!close){previous=null;continue}
+        moving=true
+        if(previous!==null&&state.seconds>previous+.04)return state.seconds
+        previous=state.seconds
+      }
+      if(this.blocked)throw tagged(gesture,'gesture')
+      if(!matched)throw tagged('Le lecteur web n’a pas confirmé le titre demandé.')
+      throw tagged(moving?'La lecture reste bloquée dans cet onglet.':'Le lecteur n’a pas atteint le point de départ demandé.')
+    }
+    try{
+      const seconds=await Promise.race([interrupted,execute()])
+      check()
+      this.listening=true
+      this.misses=0
+      this.ignoreUntil=Date.now()+200
+      return seconds
+    }catch(error){
+      if(this.command===command){
+        this.command++
+        this.listening=false
+        // A delayed command must not leave audible playback behind the error UI.
+        if(this.sdk===sdk&&!this.pausedAt&&!this.blocked){
+          try{void sdk.pause().catch(()=>{})}catch{}
+        }
+      }
+      throw error
+    }finally{
+      clearTimeout(timer)
+      if(this.command===command||this.command===command+1)this.interrupt=null
+    }
+  }
+  async pause(){
+    await this.local().pause()
+    this.ignoreUntil=Date.now()+350
+  }
+  async seek(at:number,song?:Song|null){
+    const sdk=this.local(), command=++this.command
+    await sdk.seek(ms(at))
+    this.ignoreUntil=Date.now()+450
+    if(!song)return at
+    const sent=Date.now()
+    let last:number|null=null, seen=false
+    for(const wait of [160,270,480,620]){
+      await sleep(wait)
+      if(command!==this.command||this.sdk!==sdk)throw cancelled()
+      const sample=snapshot(await sdk.getCurrentState())
+      if(command!==this.command||this.sdk!==sdk)throw cancelled()
+      if(!sample||sample.loading)continue
+      seen=true
+      if(!sameSong(song,sample)||!sample.playing||!near(sample.seconds,at,sent)){last=null;continue}
+      if(last!==null&&sample.seconds>last+.04)return sample.seconds
+      last=sample.seconds
+    }
+    return seen?null:undefined
+  }
+  async repeat(enabled:boolean){
+    this.local()
+    await api('/me/player/repeat?state='+(enabled?'track':'off')+'&device_id='+encodeURIComponent(this.webId),'PUT')
+  }
+  private sample(data:State|null){
+    if(!this.listening||this.busy||Date.now()<this.ignoreUntil)return
+    const state=snapshot(data)
+    if(!state){
+      if(++this.misses>=2){this.stopSync();this.stale()}
+      return
+    }
+    this.misses=0
+    this.update(state)
+  }
+  async poll(){
+    if(!this.listening||this.polling||this.busy||Date.now()<this.ignoreUntil)return
+    const command=this.command
+    this.polling=true
+    try{
+      const state=await this.local().getCurrentState()
+      if(command===this.command)this.sample(state)
+    }catch{
+      if(command===this.command){this.stopSync();this.stale();this.notify(disconnected)}
+    }finally{this.polling=false}
+  }
+  stopSync(){
+    this.interrupt?.(cancelled())
+    this.interrupt=null
+    this.pausedAt=null
+    this.command++
+    this.listening=false
+  }
+  destroy(){
+    this.stopSync()
+    this.release()
+    this.webError=this.issue=''
+    this.output(this.label)
+  }
+}

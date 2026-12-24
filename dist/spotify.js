@@ -1,0 +1,323 @@
+/* OAuth PKCE and Web API. Tokens stay in this tab. The pending login can be redeemed once in the same browser. */
+export const redirectURI = location.origin + '/';
+const CLIENT = 'sillage.spotify.client';
+const PENDING = 'sillage.spotify.login';
+const SESSION = 'sillage.spotify.session';
+const NAME = 'sillage.spotify.name';
+const ACCOUNTS = 'https://accounts.spotify.com';
+const API = 'https://api.spotify.com/v1';
+const scopes = [
+  'playlist-read-private', 'playlist-read-collaborative', 'streaming',
+  'user-read-private', 'user-read-email', 'user-modify-playback-state'
+].join(' ');
+const expired = 'Ta session Spotify a expiré. Reconnecte-toi.';
+const noStorage = 'Autorise le stockage dans ton navigateur pour te connecter à Spotify.';
+let generation = 0;
+let refreshing;
+const cooldown = new Map();
+
+function failure(message, status = 0) {
+  return Object.assign(new Error(message), { status });
+}
+
+function read(key) {
+  try { return JSON.parse(sessionStorage.getItem(key)); }
+  catch { return null; }
+}
+
+function save(key, value) {
+  try { sessionStorage.setItem(key, JSON.stringify(value)); }
+  catch { throw failure(noStorage); }
+}
+
+export function getClientId() {
+  try { return localStorage.getItem(CLIENT) || ''; }
+  catch { return ''; }
+}
+
+export function authorized() {
+  const session = read(SESSION);
+  return Boolean(session?.access && (session.refresh || session.expires > Date.now()));
+}
+
+// iOS can reopen the callback in another tab. Share only one short-lived
+// login attempt. Never put its verifier or a Spotify token in a handoff URL.
+function pendingLogin() {
+  let pending;
+  try { pending = JSON.parse(localStorage.getItem(PENDING)); } catch {}
+  // Allow a callback started just before this deployment.
+  pending ||= read(PENDING);
+  if (!pending) return null;
+  const age = Date.now() - pending.created;
+  if (age >= 0 && age < 20 * 60_000 && pending.verifier && pending.id) return pending;
+  clearPending();
+  return null;
+}
+
+function clearPending() {
+  try { localStorage.removeItem(PENDING); } catch {}
+  try { sessionStorage.removeItem(PENDING); } catch {}
+}
+
+export function logout() {
+  generation++;
+  refreshing = null;
+  try {
+    sessionStorage.removeItem(SESSION);
+    sessionStorage.removeItem(NAME);
+    clearPending();
+  } catch { throw failure(noStorage); }
+}
+
+export function forget() {
+  logout();
+  try { localStorage.removeItem(CLIENT); }
+  catch { throw failure(noStorage); }
+}
+
+export function cachedName() {
+  const name=read(NAME);
+  return authorized() && typeof name === 'string' ? name : '';
+}
+
+// Retain only the public display label in this tab, never the full /me payload.
+export async function profile() {
+  const start=generation;
+  const data=await api('/me');
+  if (start !== generation || !authorized()) throw failure(expired,401);
+  const name=[data?.display_name, data?.id].find(value=>typeof value==='string' && value.trim());
+  if (!name) throw failure('Le profil Spotify est indisponible pour le moment.');
+  save(NAME, name.trim());
+  return name.trim();
+}
+
+function base64url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+export async function authorize(clientId) {
+  const id = String(clientId || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(id)) {
+    throw failure('Le Client ID Spotify doit contenir 32 caractères, de 0 à 9 et de a à f.');
+  }
+  if (!globalThis.crypto?.subtle) throw failure('Ouvre cette page en HTTPS dans Safari ou Chrome.');
+  const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const verifier = base64url(crypto.getRandomValues(new Uint8Array(64)));
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  logout();
+  try {
+    sessionStorage.setItem('sillage.spotify.setup', 'pending');
+    localStorage.setItem(CLIENT, id);
+    localStorage.setItem(PENDING, JSON.stringify({ state, verifier, id, created: Date.now() }));
+  }
+  catch { throw failure(noStorage); }
+  const params = new URLSearchParams({
+    response_type: 'code', client_id: id, scope: scopes, redirect_uri: redirectURI,
+    state, code_challenge_method: 'S256', code_challenge: base64url(new Uint8Array(hash))
+  });
+  location.assign(ACCOUNTS + '/authorize?' + params);
+}
+
+export async function finishLogin() {
+  const query = new URLSearchParams(location.search);
+  const pending = pendingLogin();
+  if (!query.has('code') && !query.has('error')) return false;
+  history.replaceState(null, '', redirectURI);
+  if (!pending?.state || pending.state !== query.get('state') || query.getAll('state').length !== 1) {
+    throw failure('Connexion expirée ou commencée dans une autre app. Relance la connexion depuis Safari et reste dans ce navigateur.');
+  }
+  clearPending();
+  if (query.get('error') === 'access_denied') throw failure('Tu as annulé la connexion à Spotify.');
+  if (query.has('error') || !query.get('code')) throw failure('Connexion refusée. Vérifie ton application Spotify.');
+  await exchange(pending.id, {
+    grant_type: 'authorization_code', code: query.get('code'),
+    redirect_uri: redirectURI, code_verifier: pending.verifier
+  });
+  try { sessionStorage.removeItem('sillage.spotify.setup'); } catch {}
+  return true;
+}
+
+export function needsSetup() {
+  try {return !getClientId() || sessionStorage.getItem('sillage.spotify.setup')==='pending';}
+  catch {return true;}
+}
+
+function limited(until, reason) {
+  const seconds = Math.max(1, Math.ceil((until - Date.now()) / 1000));
+  const when = seconds >= 120 ? Math.ceil(seconds / 60) + ' min' : seconds + ' s';
+  const prefix = reason === 'QUOTA_EXCEEDED' ? 'Quota Spotify atteint.' : 'Trop de demandes à Spotify.';
+  return Object.assign(failure(prefix + ' Réessaie dans ' + when + '.', 429), { retryAfter: seconds, reason });
+}
+
+async function request(url, options) {
+  const key = url.startsWith(ACCOUNTS) ? 'oauth' : 'api';
+  const block = cooldown.get(key);
+  if (block?.until > Date.now()) throw limited(block.until, block.reason);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 20_000);
+  let response, raw;
+  try {
+    response = await fetch(url, {
+      ...options, signal: controller.signal, credentials: 'omit', cache: 'no-store',
+      redirect: 'error', referrerPolicy: 'no-referrer'
+    });
+    // Player writes acknowledge delivery. Spotify's playback state is read
+    // separately, so a successful write has no JSON contract to parse.
+    if (response.ok && options.method === 'PUT' &&
+        (url === API + '/me/player' || url.startsWith(API + '/me/player/'))) {
+      return null;
+    }
+    raw = (await response.text()).trim();
+  } catch {
+    throw failure('Spotify ne répond pas. Vérifie ta connexion et réessaie.');
+  } finally { clearTimeout(timeout); }
+  let data = null;
+  if (raw) {
+    try { data = JSON.parse(raw); }
+    catch {
+      // A transient, non-JSON state read must not undo an accepted command.
+      if (response.ok && options.method === 'GET' && url === API + '/me/player') {
+        return null;
+      }
+      if (response.ok) throw failure('Réponse Spotify illisible. Réessaie.');
+    }
+  }
+  const status = response.status;
+  if (response.ok) return data;
+  if (status === 429) {
+    const reason = data?.error?.reason;
+    const wait = Number(response.headers.get('Retry-After')) || (reason === 'QUOTA_EXCEEDED' ? 3600 : 30);
+    const until = Date.now() + Math.max(1, wait) * 1000;
+    cooldown.set(key, { until, reason });
+    throw limited(until, reason);
+  }
+  const player = url.startsWith(API + '/me/player');
+  let message = 'Spotify est indisponible. Réessaie dans un instant.';
+  if (status === 400) message = 'Spotify a refusé la demande. Vérifie les paramètres de lecture.';
+  if (status === 401) message = expired;
+  if (status === 403) message = player
+    ? 'Lecture refusée. Vérifie ton abonnement Premium et les autorisations du lecteur web.'
+    : 'Accès refusé. Vérifie les autorisations, les utilisateurs admis et le compte Premium de l’application.';
+  if (status === 404) message = player
+    ? 'Spotify ne trouve plus le lecteur de cet onglet. Reconnecte le lecteur ici.'
+    : 'Playlist inaccessible. Les playlists éditoriales de Spotify ne sont pas disponibles ici.';
+  if (key === 'oauth' && [400, 401, 403].includes(status)) {
+    message = options.body.get('grant_type') === 'refresh_token' ? expired
+      : 'Connexion impossible. Vérifie le Client ID et l’URL de retour dans Spotify puis reconnecte-toi.';
+  }
+  throw failure(message, status);
+}
+
+async function exchange(id, params) {
+  const start = generation;
+  let data;
+  try {
+    data = await request(ACCOUNTS + '/api/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: id, ...params })
+    });
+  } catch (error) {
+    if (start === generation && [400, 401, 403].includes(error.status)) logout();
+    throw error;
+  }
+  if (start !== generation) throw failure('Session Spotify fermée.');
+  if (!data?.access_token) throw failure('Spotify n’a pas confirmé la connexion. Réessaie.');
+  save(SESSION, {
+    id, access: data.access_token, refresh: data.refresh_token || params.refresh_token,
+    expires: Date.now() + (Number(data.expires_in) || 3600) * 1000
+  });
+  return data.access_token;
+}
+
+// Share a single refresh across SDK callbacks and API calls, including token rotation.
+export async function token() {
+  const session = read(SESSION);
+  if (!session?.access) throw failure(expired, 401);
+  if (session.expires > Date.now() + 60_000) return session.access;
+  if (!session.refresh) {
+    if (session.expires > Date.now()) return session.access;
+    logout();
+    throw failure(expired, 401);
+  }
+  if (!refreshing) {
+    const start = generation;
+    refreshing = exchange(session.id, {
+      grant_type: 'refresh_token', refresh_token: session.refresh
+    }).finally(() => { if (start === generation) refreshing = null; });
+  }
+  return refreshing;
+}
+
+export async function api(path, method = 'GET', body) {
+  if (!path.startsWith('/') || path.startsWith('//')) throw failure('Adresse Spotify invalide.');
+  const url = API + path;
+  const start = generation;
+  method = method.toUpperCase();
+  for (let attempt = 0; ; attempt++) {
+    const access = await token();
+    if (start !== generation) throw failure('Session Spotify fermée.');
+    const headers = { Authorization: 'Bearer ' + access };
+    const options = { method, headers };
+    if (body != null) {
+      headers['Content-Type'] = 'application/json';
+      options.body = JSON.stringify(body);
+    }
+    try {
+      const result = await request(url, options);
+      if (start !== generation) throw failure('Session Spotify fermée.');
+      return result;
+    } catch (error) {
+      if (error.status !== 401 || generation !== start) throw error;
+      const session = read(SESSION);
+      if (session?.access === access) {
+        if (attempt || !session.refresh) logout();
+        else save(SESSION, { ...session, expires: 0 });
+      }
+      // A write might already have reached the device. Never issue it twice.
+      if (attempt || method !== 'GET' || start !== generation) throw error;
+    }
+  }
+}
+
+async function pages(path, normalize, onProgress) {
+  const result = [];
+  let offset = 0;
+  while (true) {
+    const page = await api(path + '?limit=50&offset=' + offset);
+    if (!Array.isArray(page?.items)) throw failure('Spotify n’a pas renvoyé la liste attendue.');
+    page.items.forEach((value, index) => {
+      const item = normalize(value, offset + index);
+      if (item) result.push(item);
+    });
+    offset += page.items.length;
+    onProgress?.(offset, page.total ?? offset);
+    if (!page.next) return result;
+    if (!page.items.length) throw failure('Chargement incomplet. Rouvre la playlist.');
+  }
+}
+
+function cover(item) {
+  return item?.images?.find(image => image?.url?.startsWith('https://'))?.url || '';
+}
+
+export function playlists() {
+  return pages('/me/playlists', playlist => playlist?.id && ({
+    id: playlist.id, name: playlist.name || 'Sans titre', cover: cover(playlist),
+    total: playlist.items?.total ?? playlist.tracks?.total ?? 0
+  }));
+}
+
+export async function loadTracks(id, onProgress) {
+  if (!id || !/^[a-zA-Z0-9]+$/.test(id)) throw failure('Identifiant de playlist invalide.');
+  return pages('/playlists/' + id + '/items', (entry, position) => {
+    const track = entry?.item ?? entry?.track;
+    if (!track?.id || !track.uri?.startsWith('spotify:track:') || (track.type && track.type !== 'track')
+      || entry.is_local || track.is_local || track.is_playable === false || track.restrictions?.reason
+      || !(track.duration_ms > 0)) return null;
+    return {
+      id: track.id, uri: track.uri, originalUri: track.linked_from?.uri, title: track.name || 'Sans titre',
+      artist: track.artists?.map(artist => artist?.name).filter(Boolean).join(', ') || 'Artiste inconnu',
+      cover: cover(track.album), duration: track.duration_ms / 1000, position
+    };
+  }, onProgress);
+}

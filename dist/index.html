@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#111113">
+<meta name="referrer" content="no-referrer">
+<title>Sillage V2 — Lecteur web</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="./style.css?v=20">
+<link rel="preload" as="font" type="font/ttf" crossorigin href="fonts/DMSans_700Bold.ttf">
+<link rel="preload" as="image" href="covers/1.jpg">
+</head>
+<body>
+<header>
+ <div class="wrap top">
+  <div class="brand"><img src="logo.svg" width="38" height="34" alt="">Sillage<span class="version">V2</span></div>
+  <div class="actions">
+   <button id="library" aria-label="Mes playlists" class="with-icon"><span data-icon="library"></span><span>Mes playlists</span></button>
+   <div class="divider"></div>
+   <button id="account" aria-haspopup="dialog" class="with-icon"><span data-icon="spotify"></span><span id="accountText">Se connecter</span><span data-icon="down"></span></button>
+  </div>
+ </div>
+</header>
+<main class="wrap">
+ <div class="heading">
+  <div class="playlist-line">
+   <button id="change" aria-label="Choisir une playlist" aria-haspopup="dialog"><h1 id="playlist">Électro solaire</h1><span data-icon="down"></span></button>
+   <span id="demoTag">Démo</span>
+  </div>
+  <span id="summary"></span>
+ </div>
+ <section class="player" aria-label="Lecteur">
+  <a id="art" rel="noopener noreferrer" target="_blank"><img fetchpriority="high" id="cover" src="covers/1.jpg" alt=""></a>
+  <div class="track-meta">
+   <div class="now"><span class="meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="status" role="status">Prêt</span></div>
+   <div aria-live="polite">
+    <h2><a id="title" rel="noopener noreferrer" target="_blank">Soleil rouge</a></h2>
+    <div id="artist">Malo Rive</div>
+   </div>
+  </div>
+  <div class="seeker">
+   <div id="mainWave" tabindex="0" role="slider" aria-label="Position de lecture" aria-valuemin="0" aria-valuenow="0" aria-valuemax="100">
+    <canvas></canvas><div class="cursor"></div><output id="peek" hidden></output>
+   </div>
+   <div class="time"><span id="elapsed">0:00</span><div class="wave-tools"><button id="cue" hidden></button><button hidden id="info" aria-label="Onde indicative"><span>Onde indicative</span><span data-icon="info"></span></button></div><span id="duration"></span></div>
+  </div>
+  <aside class="controls" aria-label="Commandes de lecture">
+   <div class="transport">
+    <button id="shuffle" class="icon mode" data-icon="shuffle" aria-label="Lecture aléatoire" aria-pressed="false"></button>
+    <button id="prev" class="icon skip" data-icon="prev" aria-label="Titre précédent"></button>
+    <button id="toggle" class="icon main-button" data-icon="play" aria-label="Lire"></button>
+    <button id="next" class="icon skip" data-icon="next" aria-label="Titre suivant"></button>
+    <button id="repeat" class="icon mode" data-icon="repeat" aria-label="Répéter" aria-pressed="false"></button>
+   </div>
+   <div class="volume">
+    <button id="mute" class="icon" data-icon="volume" aria-label="Couper le son"></button>
+    <input id="volume" type="range" min="0" max="100" step="1" value="75" aria-label="Volume">
+   </div>
+   <div class="with-icon" id="device" role="status" hidden><span data-icon="browser"></span><span id="deviceLabel">Ce navigateur</span></div>
+  </aside>
+ </section>
+ <aside id="retryPanel" hidden aria-live="polite">
+  <div><strong id="retryTitle"></strong><p id="retryReason"></p></div>
+  <button id="directPlay" type="button">Réessayer ici</button>
+  <button id="dismissRetry" type="button" class="icon" data-icon="close" aria-label="Fermer le message"></button>
+ </aside>
+ <div class="tracks" id="list">
+  <div class="section-top">
+   <h2><span data-icon="queue"></span>À suivre <span class="count" id="queueCount">5</span></h2>
+   <div class="search" id="searchBox">
+    <button id="search" class="icon" aria-expanded="false" aria-label="Rechercher un titre" data-icon="search"></button>
+    <input id="query" type="search" placeholder="Titre ou artiste" aria-label="Titre ou artiste" hidden>
+    <button hidden id="clear" class="icon" data-icon="close" aria-label="Fermer la recherche"></button>
+   </div>
+  </div>
+  <div id="queue"></div>
+ </div>
+ <div class="tracks history" id="past">
+  <div class="section-top"><button class="disclosure" id="showHistory" aria-expanded="true" aria-controls="history"><span data-icon="history"></span>Déjà lus <span class="count" id="historyCount">0</span><span data-icon="down"></span></button></div>
+  <div id="history"></div>
+ </div>
+</main>
+<div id="mini" hidden>
+ <button class="mini-meta" id="toTop" aria-label="Revenir au lecteur"><img width="42" height="42" id="miniArt" alt=""><span><b id="miniTitle"></b><small id="miniArtist"></small></span></button>
+ <button id="miniToggle" class="icon" aria-label="Lire" data-icon="play"></button><button id="miniNext" class="icon" aria-label="Titre suivant" data-icon="next"></button>
+</div>
+<dialog id="sheet" aria-labelledby="modalTitle">
+ <div class="dialog-top"><h2 id="modalTitle"></h2><button class="icon" data-icon="close" id="close" aria-label="Fermer" autofocus></button></div>
+ <div id="modalBody"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<audio id="sound" preload="auto" playsinline></audio>
+<noscript>Active JavaScript pour écouter ta playlist.</noscript>
+<script type="module" src="./app.js?v=20"></script>
+</body>
+</html>
