@@ -6,6 +6,7 @@ const cancelled = ()=>Object.assign(new Error('Commande annulée.'), {
     });
 const gesture = 'Touche « Lire ici » pour autoriser le son dans cet onglet.';
 const disconnected = 'Le lecteur web est déconnecté. Réessaie dans cet onglet.';
+const unverified = 'Impossible de vérifier si ce compte joue ailleurs. Sillage a bloqué la commande. Réessaie dans un instant.';
 const near = (actual, expected, sent)=>actual >= expected - 2 && actual <= expected + (Date.now() - sent) / 1000 + 2;
 const tagged = (message, kind = 'retry')=>Object.assign(new Error(message), {
         kind
@@ -184,6 +185,32 @@ export class Playback {
         if (!this.sdk || !this.webId) throw tagged(this.webError || disconnected, this.issue || 'retry');
         return this.sdk;
     }
+    async verifyOutput() {
+        const sdk = this.local(), id = this.webId, command = this.command;
+        const check = ()=>{
+            if (command !== this.command || sdk !== this.sdk || id !== this.webId) throw cancelled();
+        };
+        let state;
+        try {
+            state = await api('/me/player');
+        } catch (error) {
+            check();
+            const { status } = error;
+            if (status === 401 || status === 403) throw tagged('Reconnecte Spotify pour autoriser Sillage à vérifier si ce compte joue déjà sur un autre appareil.', 'auth');
+            if (status === 429) throw error;
+            throw tagged(unverified, 'unverified');
+        }
+        check();
+        if (state === null) return false;
+        if (typeof state?.is_playing !== 'boolean') throw tagged(unverified, 'unverified');
+        const here = state.device?.id === id;
+        if (state.is_playing && !here) {
+            const name = state.device?.name;
+            const where = typeof name === 'string' && name.trim() ? 'sur « ' + name.trim() + ' »' : 'sur un autre appareil';
+            throw tagged('Ce compte joue déjà ' + where + '. Sillage laisse cette écoute continuer. Pour écouter les deux playlists en même temps, utilise un autre compte Premium.', 'elsewhere');
+        }
+        return here;
+    }
     canResumeHere(song, at) {
         const paused = this.pausedAt;
         return !!(paused && paused.id === this.webId && Date.now() < paused.until && sameSong(song, paused.song) && Math.abs(paused.seconds - at) < 0.6);
@@ -214,50 +241,35 @@ export class Playback {
             this.interrupt = reject;
             timer = setTimeout(()=>reject(tagged('Le lecteur ne répond pas. Relance la lecture ici.')), 15500);
         });
+        let dispatched = false;
         const execute = async ()=>{
-            let sent = Date.now();
             if (!automatic) {
                 try {
-                    try {
-                        const session = navigator.audioSession;
-                        if (session && session.type === 'auto') session.type = 'playback';
-                    } catch  {}
-                    const activate = sdk.activateElement();
-                    if (!payload) await Promise.all([
-                        activate,
-                        sdk.resume()
-                    ]);
-                    else await activate;
+                    await sdk.activateElement();
                 } catch  {
                     throw tagged(gesture, 'gesture');
                 }
                 check();
             }
+            await this.verifyOutput();
+            check();
+            if (!automatic) {
+                try {
+                    const session = navigator.audioSession;
+                    if (session && session.type === 'auto') session.type = 'playback';
+                } catch  {}
+            }
+            let sent = Date.now();
             const path = '/me/player/play?device_id=' + encodeURIComponent(id);
             let recovered = false;
-            const activateTab = async ()=>{
+            const retryLocal = async ()=>{
                 check();
                 recovered = true;
+                await sleep(350);
+                check();
+                await this.verifyOutput();
+                check();
                 try {
-                    await api('/me/player', 'PUT', {
-                        device_ids: [
-                            id
-                        ],
-                        play: false
-                    });
-                    check();
-                    for (const wait of [
-                        120,
-                        240,
-                        480,
-                        700
-                    ]){
-                        await sleep(wait);
-                        check();
-                        const state = await sdk.getCurrentState();
-                        check();
-                        if (state && !state.loading) break;
-                    }
                     sent = Date.now();
                     await api(path, 'PUT', playBody(list, at));
                     check();
@@ -270,13 +282,22 @@ export class Playback {
                     throw e;
                 }
             };
+            dispatched = true;
             if (payload) {
                 try {
                     await api(path, 'PUT', payload);
                 } catch (e) {
                     check();
                     if (e.status !== 404 || automatic) throw e;
-                    await activateTab();
+                    await retryLocal();
+                }
+                check();
+            } else {
+                try {
+                    await sdk.resume();
+                } catch  {
+                    check();
+                    throw tagged(gesture, 'gesture');
                 }
                 check();
             }
@@ -312,7 +333,7 @@ export class Playback {
                 const state = snapshot(data);
                 if (!data && !matched && !recovered && payload && !automatic && !this.blocked) {
                     if (++triesWithoutState >= 5) {
-                        await activateTab();
+                        await retryLocal();
                         triesWithoutState = 0;
                     }
                 } else triesWithoutState = 0;
@@ -325,6 +346,8 @@ export class Playback {
                 if (!near(state.seconds, at, sent)) {
                     if (!corrected && payload && Date.now() - sent >= 450) {
                         corrected = true;
+                        await this.verifyOutput();
+                        check();
                         await sdk.seek(ms(at));
                         check();
                         sent = Date.now();
@@ -340,6 +363,8 @@ export class Playback {
                     if (triedResume || !payload) throw requestGesture();
                     triedResume = true;
                     paused = 0;
+                    await this.verifyOutput();
+                    check();
                     try {
                         await sdk.resume();
                     } catch  {
@@ -372,10 +397,12 @@ export class Playback {
             if (this.command === command) {
                 this.command++;
                 this.listening = false;
-                if (this.sdk === sdk && !this.pausedAt && !this.blocked) {
-                    try {
-                        void sdk.pause().catch(()=>{});
-                    } catch  {}
+                const { kind, status } = error;
+                if (dispatched && this.sdk === sdk && !this.pausedAt && !this.blocked && kind !== 'elsewhere' && kind !== 'unverified' && kind !== 'auth' && status !== 429) {
+                    const failedCommand = this.command;
+                    void this.verifyOutput().then((here)=>{
+                        if (here && this.command === failedCommand && this.sdk === sdk && this.webId === id) return sdk.pause();
+                    }).catch(()=>{});
                 }
             }
             throw error;
@@ -385,11 +412,14 @@ export class Playback {
         }
     }
     async pause() {
+        await this.verifyOutput();
         await this.local().pause();
         this.ignoreUntil = Date.now() + 350;
     }
     async seek(at, song) {
         const sdk = this.local(), command = ++this.command;
+        await this.verifyOutput();
+        if (command !== this.command || this.sdk !== sdk) throw cancelled();
         await sdk.seek(ms(at));
         this.ignoreUntil = Date.now() + 450;
         if (!song) return at;
@@ -417,7 +447,7 @@ export class Playback {
         return seen ? null : undefined;
     }
     async repeat(enabled) {
-        this.local();
+        await this.verifyOutput();
         await api('/me/player/repeat?state=' + (enabled ? 'track' : 'off') + '&device_id=' + encodeURIComponent(this.webId), 'PUT');
     }
     sample(data) {

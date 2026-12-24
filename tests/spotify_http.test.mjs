@@ -17,7 +17,7 @@ globalThis.fetch = async (url, options) => {
   if (!replies.length) throw new Error('Unexpected request in offline test')
   return replies.shift()
 }
-const {api, playlists, loadTracks} = await import('../dist/spotify.js')
+const {api, playlists, loadTracks, logout} = await import('../dist/spotify.js')
 beforeEach(() => {
   requests.length = replies.length = 0
   storage.clear()
@@ -28,7 +28,7 @@ beforeEach(() => {
 
 const playBody = {context_uri: 'spotify:playlist:fixture', offset: {position: 1}, position_ms: 77000}
 for (const [command, query, payload] of [
-  ['transfer', '', {device_ids:['phone'], play:false}],
+  ['repeat', '?state=track&device_id=phone', undefined],
   ['seek', '?position_ms=77000&device_id=phone', undefined],
   ['play', '?device_id=phone', playBody]
 ]) {
@@ -40,7 +40,7 @@ for (const [command, query, payload] of [
   ]) {
     test(command + ' accepts a ' + status + ' ' + name + ' acknowledgement without repeating the write', async () => {
       replies.push(new Response(response, {status}))
-      const path = command === 'transfer' ? '/me/player' : '/me/player/' + command + query
+      const path = '/me/player/' + command + query
       await api(path, 'PUT', payload)
       assert.equal(requests.length, 1)
       const req = requests[0]
@@ -93,8 +93,69 @@ test('skipped files do not shift playlist offsets, including duplicates on the s
   assert.deepEqual(result.map(t => [t.uri, t.position]), [[track.uri,2],[track.uri,51]])
   assert.deepEqual(requests.map(r => r.url.pathname), Array(2).fill('/v1/playlists/fixture/items'))
 })
-test('transient non-JSON playback state is unavailable, the next state is usable',async()=>{
- replies.push(new Response('OK'), Response.json({is_playing:true,progress_ms:77000}))
- assert.equal(await api('/me/player'),null)
- assert.equal((await api('/me/player')).progress_ms,77000)
+test('only an empty 204 can declare the account idle without an explicit player state',async()=>{
+  replies.push(new Response(null,{status:204}))
+  assert.equal(await api('/me/player'),null)
+  assert.equal(requests[0].method,'GET')
+  assert.equal(requests[0].cache,'no-store')
+  assert.equal(requests[0].url.pathname,'/v1/me/player')
+})
+for(const body of ['OK','   ','null','{}','{"is_playing":"false"}','<html>Unavailable</html>']){
+  test('ambiguous player state fails closed ('+JSON.stringify(body)+') and can be rechecked',async()=>{
+    replies.push(new Response(body), Response.json({is_playing:true,device:{id:'speaker'}}))
+    await assert.rejects(api('/me/player'))
+    assert.equal((await api('/me/player')).device.id,'speaker')
+    assert.deepEqual(requests.map(r=>r.method),['GET','GET'])
+  })
+}
+test('the client refuses transfers and ambiguous player commands before reaching Spotify',async()=>{
+  for (const path of ['/me/player','/me/player?device_id=phone','/me/player/play',
+    '/me/player/play?device_id=','/me/player/repeat?state=off','/me/player/play?device_id=phone&device_id=speaker']){
+    await assert.rejects(api(path,'PUT',{device_ids:['phone'],play:false}),/sans lecteur local/)
+  }
+  assert.equal(requests.length,0)
+})
+
+test('switching to a second account checks it independently and never controls the first account',async t=>{
+  // Exercise the real transport and token cache together, without a live account.
+  const {Playback}=await import('../dist/playback.js')
+  const track={uri:'spotify:track:fixture'}
+  const sdkCommands=[]
+  class Player {
+    handlers={}
+    position=52000
+    addListener(event,fn){this.handlers[event]=fn}
+    async connect(){this.handlers.ready({device_id:'browser'});return true}
+    disconnect(){}
+    async activateElement(){}
+    async pause(){sdkCommands.push('pause')}
+    async resume(){sdkCommands.push('resume')}
+    async seek(){sdkCommands.push('seek')}
+    async getCurrentState(){
+      this.position+=100
+      return {position:this.position,paused:false,track_window:{current_track:track}}
+    }
+  }
+  globalThis.window={Spotify:{Player}}
+  t.after(()=>{delete globalThis.window})
+  const noop=()=>{}
+  const playback=new Playback(noop,noop,noop,noop,noop)
+  t.after(()=>playback.destroy())
+  replies.push(Response.json({is_playing:true,device:{id:'speaker',name:'Salon'}}))
+  await playback.init()
+  await assert.rejects(playback.play([track],52),{kind:'elsewhere',message:/Salon/})
+  playback.destroy()
+  logout()
+  sessionStorage.setItem('sillage.spotify.session',JSON.stringify({
+    access:'second-fixture',expires:Date.now()+3600000
+  }))
+  replies.push(new Response(null,{status:204}),new Response(null,{status:204}))
+  await playback.init()
+  assert.ok(await playback.play([track],52)>52)
+  assert.deepEqual(requests.map(r=>[r.headers.Authorization,r.method,r.url.pathname+r.url.search]),[
+    ['Bearer '+fake,'GET','/v1/me/player'],
+    ['Bearer second-fixture','GET','/v1/me/player'],
+    ['Bearer second-fixture','PUT','/v1/me/player/play?device_id=browser']
+  ])
+  assert.deepEqual(sdkCommands,[])
 })

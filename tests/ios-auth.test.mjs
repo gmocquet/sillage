@@ -105,7 +105,7 @@ test('consumed authorization state cannot be replayed in another tab',async()=>{
 test('SDK login uses PKCE, this exact origin and the web player permissions',async()=>{
  const state=await begin()
  const scopes=destination.searchParams.get('scope').split(' ')
- for(const name of ['streaming','user-read-private','user-read-email','playlist-read-private','user-modify-playback-state'])assert.ok(scopes.includes(name))
+ for(const name of ['streaming','user-read-private','user-read-email','playlist-read-private','user-read-playback-state','user-modify-playback-state'])assert.ok(scopes.includes(name))
  assert.ok(!scopes.includes('app-remote-control'))
  assert.equal(destination.searchParams.get('redirect_uri'),location.origin+'/')
  callback(state)
@@ -114,4 +114,17 @@ test('SDK login uses PKCE, this exact origin and the web player permissions',asy
  auth.logout()
  assert.equal(auth.needsSetup(),false)
  assert.ok(!auth.authorized())
+})
+
+test('switching asks Spotify to show consent again without any player request',async()=>{
+ const state=await begin()
+ callback(state)
+ await auth.finishLogin()
+ assert.equal(auth.authorized(),true)
+ await auth.authorize(auth.getClientId(),true)
+ assert.equal(auth.authorized(),false)
+ assert.equal(destination.searchParams.get('show_dialog'),'true')
+ assert.notEqual(destination.searchParams.get('state'),state)
+ assert.equal(requests.length,1)
+ assert.equal(requests[0].url.pathname,'/api/token')
 })

@@ -12,6 +12,14 @@ https://gmocquet.github.io/sillage/
 
 Utilise uniquement le Client ID public. Saisis ton mot de passe chez Spotify. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur.
 
+## Écoute sur plusieurs appareils
+
+[Spotify permet une écoute à la fois par compte](https://support.spotify.com/fr/article/supported-devices-for-spotify/). Sillage vérifie l’état du compte avant chaque commande, y compris les reprises et les changements de titre. Une reconnexion peut être nécessaire pour autoriser cette vérification (`user-read-playback-state`).
+
+Si une écoute est active ailleurs ou si la vérification échoue, Sillage bloque la commande. **Vérifier et lire ici** refait le contrôle avant de lancer le titre. Pour écouter deux playlists en parallèle, choisis **Changer de compte Spotify** et vérifie que tu autorises un autre compte Premium ayant accès à la playlist. Sillage ne demande aucun transfert d’appareil.
+
+La vérification et le lancement sont deux requêtes distinctes. Si un autre appareil démarre exactement entre les deux ou si Spotify tarde à signaler une écoute, la protection peut manquer ce changement. Pour une séparation complète, utilise deux comptes distincts.
+
 ## Publication
 
 GitHub Actions vérifie les modules JavaScript et lance les tests sous Node.js 24 à chaque proposition de modification et à chaque mise à jour de la branche principale. Seul le contenu de `dist/` est déployé sur Pages après succès. Les tests simulent les échanges avec Spotify. Ils ne valident pas la sortie audio d’un appareil réel.

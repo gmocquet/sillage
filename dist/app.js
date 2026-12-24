@@ -50,10 +50,19 @@ function accountMenu(name){
  modal(name,'<p class="identity"><span data-icon="spotify">'+icon('spotify')+'</span>Compte Spotify connecté</p>'+
  rowBtn('myLists','library','Mes playlists')+
  rowBtn('toDemo','play','Écouter la démo')+
+ rowBtn('changeAccount','spotify','Changer de compte Spotify')+
  rowBtn('logout','logout','Se déconnecter'))
  bind('myLists',()=>library())
  bind('toDemo',()=>{openDemo();sheet.close()})
+ bind('changeAccount',switchAccount)
  bind('logout',()=>{account.logout();notify('Compte déconnecté de Sillage V2.')})
+}
+async function switchAccount(){
+ // End only this Sillage session. Never sign out other Spotify clients.
+ account.logout()
+ if(auth.needsSetup()||window.self!==window.top||/ChatGPT/i.test(navigator.userAgent))return connect()
+ try{await auth.authorize(auth.getClientId(),true)}
+ catch(e){connect(e.message)}
 }
 function connect(message=''){
  const saved=auth.getClientId()
@@ -480,10 +489,12 @@ function afterCommand(action){
 }
 function updateRetry(){
  if(!retryRequest)return
- const needAuth=player.issue==='auth'||!auth.authorized()
+ const needAuth=retryRequest.kind==='auth'||player.issue==='auth'||!auth.authorized()
  const waiting=!player.webId&&!player.webError
  $('directPlay').disabled=waiting&&!needAuth
- $('directPlay').textContent=needAuth?'Se reconnecter':player.webId?'Lire ici':waiting?'Connexion…':'Reconnecter le lecteur'
+ $('otherAccount').hidden=needAuth||retryRequest.kind!=='elsewhere'
+ const recheck=['elsewhere','unverified'].includes(retryRequest.kind)
+ $('directPlay').textContent=needAuth?'Se reconnecter':player.webId?(recheck?'Vérifier et lire ici':'Lire ici'):waiting?'Connexion…':'Reconnecter le lecteur'
  if(player.webError)$('retryReason').textContent=player.webError
  else if(waiting)$('retryReason').textContent='Préparation du lecteur de cet onglet…'
  else if(retryRequest.waiting)$('retryReason').textContent='Le lecteur est prêt. Touche « Lire ici » pour démarrer.'
@@ -501,7 +512,7 @@ function retryTrack(request,message){
 function retryHere(){
  if(!retryRequest||player.busy)return
  const {target,at}=retryRequest
- if(player.issue==='auth'||!auth.authorized()){
+ if(retryRequest.kind==='auth'||player.issue==='auth'||!auth.authorized()){
   account.logout()
   return account.signIn()
  }
@@ -509,6 +520,7 @@ function retryHere(){
  return startTrack(target,at,{resume:player.canResumeHere(target.current,at)})
 }
 bind('directPlay',retryHere)
+bind('otherAccount',switchAccount)
 bind('dismissRetry',()=>{retryRequest=null;$('retryPanel').hidden=true})
 async function webCommand(action,request=null){
  if(player.busy)return
@@ -519,11 +531,16 @@ async function webCommand(action,request=null){
   await action();nextPoll=Date.now()+1800
  }catch(e){
   if(session!==list||e.cancelled)return
-  if(e.kind==='auth'||e.status===401||!auth.authorized()){
+  if(e.kind==='elsewhere'){
+   player.stopSync()
+   onStale()
+  }
+  if(['elsewhere','unverified','auth'].includes(e.kind))pendingAction=null
+  if(e.status===401||!auth.authorized()||e.kind==='auth'&&!request){
    account.logout();connect(e.message)
   }else if(request&&!pendingAction){
    onStale()
-   retryTrack(request,e.message||'La lecture n’a pas démarré.')
+   retryTrack({...request,kind:e.kind},e.message||'La lecture n’a pas démarré.')
    if(!player.webId&&!player.webError)player.init()
   }else if(!pendingAction)notify(e.message||'La commande Spotify a échoué.')
   nextPoll=Date.now()+1200

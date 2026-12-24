@@ -1,5 +1,5 @@
-// The SDK is the only output. Never discover other devices, never issue a
-// transport command without the id supplied by this page's 'ready' event.
+// The SDK is the only output. Targeting it is necessary but not sufficient:
+// Spotify would still interrupt playback elsewhere on the same account.
 import {api, token} from './spotify.js'
 
 type Song = {
@@ -44,6 +44,7 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
 const cancelled=()=>Object.assign(new Error('Commande annulée.'),{cancelled:true})
 const gesture='Touche « Lire ici » pour autoriser le son dans cet onglet.'
 const disconnected='Le lecteur web est déconnecté. Réessaie dans cet onglet.'
+const unverified='Impossible de vérifier si ce compte joue ailleurs. Sillage a bloqué la commande. Réessaie dans un instant.'
 const near=(actual:number, expected:number, sent:number)=>
   actual>=expected-2 && actual<=expected+(Date.now()-sent)/1000+2
 const tagged=(message:string,kind='retry')=>Object.assign(new Error(message), {kind})
@@ -193,6 +194,35 @@ export class Playback {
     if(!this.sdk||!this.webId)throw tagged(this.webError||disconnected,this.issue||'retry')
     return this.sdk
   }
+  // Never reuse a previous result, including across retries and automatic cues.
+  // Only an actual HTTP 204 maps to null. A failed read is not an idle account.
+  private async verifyOutput(){
+    const sdk=this.local(), id=this.webId, command=this.command
+    const check=()=>{
+      if(command!==this.command||sdk!==this.sdk||id!==this.webId)throw cancelled()
+    }
+    let state: {is_playing?:unknown,device?:{id?:unknown,name?:unknown}}|null
+    try{
+      state=await api('/me/player') as typeof state
+    }catch(error){
+      check()
+      const {status} = error as {status?:number}
+      if(status===401||status===403)
+        throw tagged('Reconnecte Spotify pour autoriser Sillage à vérifier si ce compte joue déjà sur un autre appareil.','auth')
+      if(status===429)throw error
+      throw tagged(unverified,'unverified')
+    }
+    check()
+    if(state===null)return false
+    if(typeof state?.is_playing!=='boolean')throw tagged(unverified,'unverified')
+    const here=state.device?.id===id
+    if(state.is_playing&&!here){
+      const name=state.device?.name
+      const where=typeof name==='string'&&name.trim()?'sur « '+name.trim()+' »':'sur un autre appareil'
+      throw tagged('Ce compte joue déjà '+where+'. Sillage laisse cette écoute continuer. Pour écouter les deux playlists en même temps, utilise un autre compte Premium.','elsewhere')
+    }
+    return here
+  }
   canResumeHere(song:Song,at:number){
     const paused=this.pausedAt
     return !!(paused&&paused.id===this.webId&&Date.now()<paused.until&&sameSong(song,paused.song)&&Math.abs(paused.seconds-at)<0.6)
@@ -220,40 +250,32 @@ export class Playback {
       this.interrupt=reject
       timer=setTimeout(()=>reject(tagged('Le lecteur ne répond pas. Relance la lecture ici.')),15500)
     })
+    let dispatched=false
     const execute=async()=>{
-      let sent=Date.now()
-      // Keep these synchronous with the pointer/keyboard event, especially on iOS.
+      // Unlock the local HTML audio element in the gesture on iOS. Never send
+      // resume, play or transfer while the account state is still unknown.
       if(!automatic){
-        try{
-          // Safari exposes AudioSession on supported versions. Request music
-          // playback only during the gesture, not while browsing playlists.
-          try{
-            const session=(navigator as Navigator & {audioSession?:{type:string}}).audioSession
-            if(session&&session.type==='auto')session.type='playback'
-          }catch{/* optional browser API */}
-          const activate=sdk.activateElement()
-          if(!payload)await Promise.all([activate,sdk.resume()])
-          else await activate
-        }catch{throw tagged(gesture,'gesture')}
+        try{await sdk.activateElement()}catch{throw tagged(gesture,'gesture')}
         check()
       }
+      await this.verifyOutput();check()
+      if(!automatic){
+        try{
+          const session=(navigator as Navigator & {audioSession?:{type:string}}).audioSession
+          if(session&&session.type==='auto')session.type='playback'
+        }catch{/* optional browser API */}
+      }
+      let sent=Date.now()
       const path='/me/player/play?device_id='+encodeURIComponent(id)
       let recovered=false
-      // An acknowledged play request can leave a newly connected tab idle.
-      // Only recover on an explicit play, never at login or between automatic tracks.
-      const activateTab=async()=>{
+      // A new tab may take a moment to register. Retry the requested tracks
+      // once on this exact SDK, without transferring the account's context.
+      const retryLocal=async()=>{
         check()
         recovered=true
+        await sleep(350);check()
+        await this.verifyOutput();check()
         try{
-          await api('/me/player','PUT',{device_ids:[id],play:false})
-          check()
-          // Transfer is asynchronous. Let the tab receive its local session
-          // before sending the selected URIs, even if the old playlist was stale.
-          for(const wait of [120,240,480,700]){
-            await sleep(wait);check()
-            const state=await sdk.getCurrentState();check()
-            if(state&&!state.loading)break
-          }
           sent=Date.now()
           await api(path,'PUT',playBody(list,at))
           check()
@@ -263,13 +285,17 @@ export class Playback {
           throw e
         }
       }
+      dispatched=true
       if(payload){
         try{await api(path,'PUT',payload)}
         catch(e){
           check()
           if((e as {status?:number}).status!==404||automatic)throw e
-          await activateTab()
+          await retryLocal()
         }
+        check()
+      }else{
+        try{await sdk.resume()}catch{check();throw tagged(gesture,'gesture')}
         check()
       }
       let previous:number|null=null, paused=0, matched=false, moving=false
@@ -283,7 +309,7 @@ export class Playback {
         const data=await sdk.getCurrentState();check()
         const state=snapshot(data)
         if(!data&&!matched&&!recovered&&payload&&!automatic&&!this.blocked){
-          if(++triesWithoutState>=5){await activateTab();triesWithoutState=0}
+          if(++triesWithoutState>=5){await retryLocal();triesWithoutState=0}
         }else triesWithoutState=0
         if(!state||state.loading||!sameSong(song,state)){
           previous=null;paused=0;continue
@@ -293,6 +319,7 @@ export class Playback {
           // Some mobile starts load the right recording but lose position_ms.
           if(!corrected&&payload&&Date.now()-sent>=450){
             corrected=true
+            await this.verifyOutput();check()
             await sdk.seek(ms(at));check()
             sent=Date.now()
           }
@@ -307,6 +334,7 @@ export class Playback {
           // If the browser requires a fresh gesture, leave the track cued.
           triedResume=true
           paused=0
+          await this.verifyOutput();check()
           try{await sdk.resume()}catch{check();throw requestGesture()}
           check()
           continue
@@ -331,9 +359,15 @@ export class Playback {
       if(this.command===command){
         this.command++
         this.listening=false
-        // A delayed command must not leave audible playback behind the error UI.
-        if(this.sdk===sdk&&!this.pausedAt&&!this.blocked){
-          try{void sdk.pause().catch(()=>{})}catch{}
+        // Never pause as a side effect of a refused or inconclusive check.
+        // Clean up a failed start only if Spotify still identifies this tab.
+        const {kind,status}=error as {kind?:string,status?:number}
+        if(dispatched&&this.sdk===sdk&&!this.pausedAt&&!this.blocked&&
+            kind!=='elsewhere'&&kind!=='unverified'&&kind!=='auth'&&status!==429){
+          const failedCommand=this.command
+          void this.verifyOutput().then(here=>{
+            if(here&&this.command===failedCommand&&this.sdk===sdk&&this.webId===id)return sdk.pause()
+          }).catch(()=>{})
         }
       }
       throw error
@@ -343,11 +377,14 @@ export class Playback {
     }
   }
   async pause(){
+    await this.verifyOutput()
     await this.local().pause()
     this.ignoreUntil=Date.now()+350
   }
   async seek(at:number,song?:Song|null){
     const sdk=this.local(), command=++this.command
+    await this.verifyOutput()
+    if(command!==this.command||this.sdk!==sdk)throw cancelled()
     await sdk.seek(ms(at))
     this.ignoreUntil=Date.now()+450
     if(!song)return at
@@ -367,7 +404,7 @@ export class Playback {
     return seen?null:undefined
   }
   async repeat(enabled:boolean){
-    this.local()
+    await this.verifyOutput()
     await api('/me/player/repeat?state='+(enabled?'track':'off')+'&device_id='+encodeURIComponent(this.webId),'PUT')
   }
   private sample(data:State|null){

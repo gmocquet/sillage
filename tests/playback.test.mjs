@@ -25,6 +25,15 @@ const song = {
   duration: 232, position: 6,
 }
 const localId = 'safari-local-device'
+const elsewhere = { is_playing: true, device: { id: 'remote-speaker', name: 'Salon' } }
+const local = { is_playing: true, device: { id: localId } }
+
+function assertReadOnly(calls, events) {
+  assert.ok(calls.some(c => c.method === 'GET' && c.path === '/me/player'), 'Missing playback state check')
+  assert.deepEqual(calls.filter(c => c.method !== 'GET'), [], 'Unexpected Spotify write')
+  assert.deepEqual(events.filter(e => ['pause', 'resume'].includes(e) || (Array.isArray(e) && e[0] === 'seek')), [],
+    'The SDK must not issue transport commands either')
+}
 const epoch = 1_800_000_000_000
 const flush = () => new Promise(resolve => setImmediate(resolve))
 
@@ -37,7 +46,10 @@ function replace(t, key, value) {
   })
 }
 
-async function setup(t, { userAgent = iphone, frozen = false, foreignTrack = false, rejectPlay = false } = {}) {
+async function setup(t, {
+  userAgent = iphone, frozen = false, foreignTrack = false, rejectPlay = false,
+  readPlayback = () => null, afterStart,
+} = {}) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: epoch })
   t.mock.method(performance, 'now', () => Date.now() - epoch)
   const calls = [], events = [], players = [], failed = [], updates = []
@@ -154,11 +166,17 @@ async function setup(t, { userAgent = iphone, frozen = false, foreignTrack = fal
   replace(t, 'sillageTest', {
     async api(path, method = 'GET', payload) {
       const url = new URL(path, 'https://api.spotify.com')
-      events.push('api')
       calls.push({ path, method, payload, url })
+      if (method === 'GET' && url.pathname === '/me/player') {
+        events.push('check')
+        return readPlayback()
+      }
+      events.push('api')
       if (method === 'PUT' && url.pathname === '/me/player/play') {
         if (rejectPlay) throw Object.assign(new Error('Device unavailable'), { status: 404 })
-        players.at(-1).setState(false, payload?.position_ms ?? players.at(-1).position)
+        const player = players.at(-1)
+        player.setState(false, payload?.position_ms ?? player.position)
+        afterStart?.(player)
       }
       // A successful playback command has no JSON response body.
       return null
@@ -175,13 +193,11 @@ async function setup(t, { userAgent = iphone, frozen = false, foreignTrack = fal
   }
   function assertLocalOnly() {
     assert.ok(!events.includes('fetch'), 'Code bypassed the mocked Spotify API')
-    for (const { path, url, method, payload } of calls) {
+    for (const { path, url, method } of calls) {
       assert.notEqual(url.pathname, '/me/player/devices', 'No device discovery is necessary')
       if (method === 'GET') continue
-      if (url.pathname === '/me/player') {
-        assert.equal(method, 'PUT')
-        assert.deepEqual(payload, {device_ids:[localId], play:false}, 'Only this SDK can receive a transfer')
-      } else assert.equal(url.searchParams.get('device_id'), localId, 'Untargeted or remote command: ' + path)
+      assert.notEqual(url.pathname, '/me/player', 'A transfer can interrupt another device, even with play:false')
+      assert.equal(url.searchParams.get('device_id'), localId, 'Untargeted or remote command: ' + path)
     }
   }
   cleanup = () => { destroy(); assertLocalOnly() }
@@ -200,6 +216,7 @@ for (const [name, userAgent] of [['iPhone Safari', iphone], ['desktop Chrome', d
     // No microtask or await is allowed before activateElement() on iOS.
     assert.equal(events[0], 'activate')
     await settle(pending)
+    assert.ok(events.includes('check') && events.indexOf('check') < events.indexOf('api'))
     const starts = calls.filter(c => c.url.pathname === '/me/player/play')
     assert.equal(starts.length, 1)
     assert.equal(starts[0].method, 'PUT')
@@ -213,7 +230,7 @@ for (const [name, userAgent] of [['iPhone Safari', iphone], ['desktop Chrome', d
 }
 
 test('pause, resume, seek and repeat remain scoped to the local player', async t => {
-  const { p, events, calls, player, settle } = await setup(t)
+  const { p, events, calls, player, settle } = await setup(t, { readPlayback: () => local })
   await settle(p.play([song], 52, 'mylist'))
   await settle(p.pause())
   assert.ok(player.paused)
@@ -274,13 +291,12 @@ test('destroy disconnects the SDK and stops synchronization', async t => {
 })
 
 test('Safari gesture resumes a specific paused cue in place, without a second HTTP start', async t=>{
-  const {p,player,events,calls,settle}=await setup(t)
-  const original=globalThis.sillageTest.api
-  globalThis.sillageTest.api=async (...args)=>{
-    await original(...args)
-    player.setState(true,52000)
-    player.emit('autoplay_failed')
-  }
+  const {p,events,calls,settle}=await setup(t, {
+    afterStart(player) {
+      player.setState(true,52000)
+      player.emit('autoplay_failed')
+    }
+  })
   await assert.rejects(settle(p.play([song],52,'mylist')),{kind:'gesture'})
   assert.equal(p.listening,false)
   assert.ok(p.canResumeHere(song,52))
@@ -288,9 +304,11 @@ test('Safari gesture resumes a specific paused cue in place, without a second HT
   assert.ok(!p.canResumeHere({uri:'spotify:track:other'},52))
   events.length=0
   const p2=p.resume(song,52)
-  assert.deepEqual(events.slice(0,2),['activate','resume'])
+  assert.equal(events[0], 'activate')
+  assert.ok(!events.includes('resume'), 'Only audio unlock may precede the check')
   await settle(p2)
-  assert.equal(calls.length,1)
+  assert.ok(events.includes('check') && events.indexOf('check') < events.indexOf('resume'))
+  assert.equal(calls.filter(c=>c.method==='PUT').length,1)
   assert.ok(p.listening)
 })
 
@@ -308,71 +326,196 @@ test('old SDK events cannot restart the player after sign out',async t=>{
 })
 
 test('a web player silently paused on the right song resumes without relaunching the playlist', async t=>{
-  const {p,player,events,calls,settle}=await setup(t)
-  const original=globalThis.sillageTest.api
-  globalThis.sillageTest.api=async (...args)=>{
-    await original(...args)
-    player.setState(true,52000)
-  }
+  const {p,events,calls,settle}=await setup(t, { afterStart: player => player.setState(true,52000) })
   const pos=await settle(p.play([song],52,'mylist'))
   assert.ok(pos>52 && p.listening)
   assert.equal(events.filter(x=>x==='resume').length,1)
-  assert.equal(calls.length,1)
+  assert.equal(calls.filter(c=>c.method==='PUT').length,1)
 })
 
 test('Safari refusing async resume leaves a local second tap without another Web API play',async t=>{
-  const {p,player,calls,settle}=await setup(t)
-  const original=globalThis.sillageTest.api
-  globalThis.sillageTest.api=async (...args)=>{
-    await original(...args)
-    player.setState(true,52000)
-  }
+  const {p,player,calls,settle}=await setup(t, { afterStart: player => player.setState(true,52000) })
   const resume=player.resume
   player.resume=async()=>{throw new Error('NotAllowedError')}
   await assert.rejects(settle(p.play([song],52,'mylist')),{kind:'gesture'})
   assert.ok(p.canResumeHere(song,52))
   player.resume=resume
   await settle(p.resume(song,52))
-  assert.equal(calls.length,1)
+  assert.equal(calls.filter(c=>c.method==='PUT').length,1)
   assert.ok(p.listening)
 })
 
 for (const reason of ['no state','404']){
   test('recovers '+reason+' once using only this SDK id and the actual track URIs',async t=>{
-    const {p,player,calls,settle}=await setup(t)
-    const original=globalThis.sillageTest.api
-    globalThis.sillageTest.api=async(...args)=>{
-      await original(...args)
-      if(calls.length===1){
+    let attempted=false
+    const {p,calls,settle}=await setup(t, {
+      afterStart(player) {
+        if(attempted)return
+        attempted=true
         player.hasTrack=false
         if(reason==='404')throw Object.assign(new Error('Inactive'),{status:404})
       }
-    }
+    })
     const next={...song,uri:'spotify:track:second'}
     const at=await settle(p.play([song,next],52,'mylist'))
     assert.ok(at>52 && p.listening)
-    assert.deepEqual(calls.map(c=>c.url.pathname),['/me/player/play','/me/player','/me/player/play'])
-    assert.deepEqual(calls[2].payload,{uris:[song.uri,next.uri],position_ms:52000})
+    assert.deepEqual(calls.map(c=>c.method+' '+c.url.pathname), [
+      'GET /me/player','PUT /me/player/play','GET /me/player','PUT /me/player/play',
+    ])
+    assert.deepEqual(calls[3].payload,{uris:[song.uri,next.uri],position_ms:52000})
   })
 }
 
 test('do not transfer or resume a disconnected tab after the user leaves',async t=>{
-  const {p,player,advance,calls}=await setup(t)
-  const original=globalThis.sillageTest.api
-  globalThis.sillageTest.api=async(...args)=>{await original(...args);player.hasTrack=false}
+  const {p,advance,calls}=await setup(t, { afterStart(player) { player.hasTrack=false } })
   const error=assert.rejects(p.play([song],52,'mylist'),{cancelled:true})
   await advance(650)
   p.destroy()
   await error
   await advance(2000)
-  assert.equal(calls.length,1)
+  assert.equal(calls.filter(c=>c.method==='PUT').length,1)
 })
 
 test('an ignored position_ms is corrected on the expected SDK track',async t=>{
-  const {p,player,settle,calls,events}=await setup(t)
-  const original=globalThis.sillageTest.api
-  globalThis.sillageTest.api=async(...args)=>{await original(...args);player.setState(true,0)}
+  const {p,settle,calls,events}=await setup(t, { afterStart: player => player.setState(true,0) })
   assert.ok(await settle(p.play([song],52,'mylist'))>52)
   assert.ok(events.some(e=>Array.isArray(e)&&e[0]==='seek'&&e[1]===52000))
-  assert.equal(calls.length,1)
+  assert.equal(calls.filter(c=>c.method==='PUT').length,1)
 })
+
+test('iPhone play leaves an ongoing stream untouched and only starts after a fresh check finds it paused', async t => {
+  let state = elsewhere
+  const { p, calls, events, settle, advance } = await setup(t, { readPlayback: () => state })
+  await assert.rejects(settle(p.play([song], 52, 'mylist')), { kind: 'elsewhere' })
+  assert.equal(p.listening, false)
+  await advance(20000)
+  assertReadOnly(calls, events)
+  state = { ...elsewhere, is_playing: false }
+  const before = calls.length
+  assert.ok(await settle(p.play([song], 52, 'mylist')) > 52)
+  assert.deepEqual(calls.slice(before).map(c => c.method), ['GET', 'PUT'])
+  assert.equal(calls.at(-1).payload.position_ms, 52000)
+})
+
+for (const [reason, readPlayback, error] of [
+  ['active stream without a device', () => ({ is_playing: true }), { kind: 'elsewhere' }],
+  ['active stream with a null device ID', () => ({ is_playing: true, device: { id: null } }), { kind: 'elsewhere' }],
+  ['missing playback flag', () => ({ device: { id: localId } })],
+  ['invalid playback flag', () => ({ is_playing: 'false' })],
+  ['network error', () => { throw new Error('offline') }],
+  ['missing playback scope', () => { throw Object.assign(new Error('Forbidden'), { status: 403 }) }, { kind: 'auth' }],
+  ['rate limit', () => { throw Object.assign(new Error('Slow down'), { status: 429 }) }, { status: 429 }],
+]) {
+  test('play cannot take over an unverified session: ' + reason, async t => {
+    const { p, settle, events, calls } = await setup(t, { readPlayback })
+    await assert.rejects(settle(p.play([song], 52, 'mylist')), error ?? { kind: 'unverified' })
+    assertReadOnly(calls, events)
+    assert.equal(p.listening, false)
+  })
+}
+
+const nextSong = { ...song, uri: 'spotify:track:next', title: 'Next', position: 7 }
+for (const [action, invoke] of [
+  ['manual track change', p => p.play([nextSong], 13, 'mylist')],
+  ['automatic track change', p => p.play([nextSong], 13, 'mylist', true)],
+  ['resume', p => p.resume(song, 52)],
+  ['waveform seek', p => p.seek(96, song)],
+  ['pause', p => p.pause()],
+  ['repeat', p => p.repeat(true)],
+]) {
+  test(action + ' rechecks ownership even if the SDK still reports a local track', async t => {
+    let state = null
+    const { p, calls, events, settle } = await setup(t, { readPlayback: () => state })
+    await settle(p.play([song], 52, 'mylist'))
+    state = elsewhere
+    const before = calls.length
+    events.length = 0
+    await assert.rejects(settle(invoke(p)), { kind: 'elsewhere' })
+    assertReadOnly(calls.slice(before), events)
+  })
+}
+
+test('Safari second tap cannot resume a cued track after another device starts', async t => {
+  let state = null
+  const { p, calls, events, settle } = await setup(t, {
+    readPlayback: () => state,
+    afterStart(player) {
+      player.setState(true, 52000)
+      player.emit('autoplay_failed')
+    },
+  })
+  await assert.rejects(settle(p.play([song], 52, 'mylist')), { kind: 'gesture' })
+  assert.ok(p.canResumeHere(song, 52))
+  state = elsewhere
+  const before = calls.length
+  events.length = 0
+  await assert.rejects(settle(p.resume(song, 52)), { kind: 'elsewhere' })
+  assertReadOnly(calls.slice(before), events)
+})
+
+for (const [recovery, simulate] of [
+  ['404 retry', () => { throw Object.assign(new Error('Inactive'), { status: 404 }) }],
+  ['no SDK state retry', player => { player.hasTrack = false }],
+  ['paused startup resume', player => player.setState(true, 52000)],
+  ['lost cue correction', player => player.setState(true, 0)],
+]) {
+  test(recovery + ' is skipped when another device starts during the first request', async t => {
+    let state = null
+    const { p, calls, events, settle } = await setup(t, {
+      readPlayback: () => state,
+      afterStart(player) {
+        state = elsewhere
+        simulate(player)
+      },
+    })
+    await assert.rejects(settle(p.play([song], 52, 'mylist')), { kind: 'elsewhere' })
+    const start = calls.findIndex(c => c.url.pathname === '/me/player/play')
+    assert.ok(start > 0)
+    assertReadOnly(calls.slice(start + 1), events)
+  })
+}
+
+for (const abort of ['sign out', 'timeout']) {
+  test('a late idle response after ' + abort + ' cannot authorize a start', async t => {
+    const pending = Promise.withResolvers()
+    const { p, events, calls, advance, destroy } = await setup(t, { readPlayback: () => pending.promise })
+    const rejected = assert.rejects(p.play([song], 52, 'mylist'), abort === 'sign out' ? { cancelled: true } : Error)
+    await advance(100)
+    assertReadOnly(calls, events)
+    if (abort === 'sign out') destroy()
+    else await advance(20000)
+    await rejected
+    pending.resolve(null)
+    await advance(2000)
+    assertReadOnly(calls, events)
+  })
+}
+
+test('a late idle response cannot override a newer refusal on a second tap', async t => {
+  const first = Promise.withResolvers()
+  let state = first.promise
+  const { p, calls, events, advance, settle } = await setup(t, { readPlayback: () => state })
+  const cancelled = assert.rejects(p.play([song], 52, 'mylist'), { cancelled: true })
+  await advance(100)
+  state = elsewhere
+  await assert.rejects(settle(p.play([nextSong], 13, 'mylist')), { kind: 'elsewhere' })
+  first.resolve(null)
+  await cancelled
+  await advance(2000)
+  assertReadOnly(calls, events)
+})
+
+for (const [output, state, pauses] of [['the browser', local, 1], ['another device', elsewhere, 0]]) {
+  test('failed startup cleanup rechecks the output when Spotify reports ' + output, async t => {
+    let current = null
+    const { p, calls, events, advance, settle } = await setup(t, {
+      frozen: true,
+      readPlayback: () => current,
+      afterStart() { current = state },
+    })
+    await assert.rejects(settle(p.play([song], 52, 'mylist')))
+    await advance(100)
+    assert.equal(calls.at(-1).method, 'GET')
+    assert.equal(events.filter(e => e === 'pause').length, pauses)
+  })
+}

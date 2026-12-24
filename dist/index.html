@@ -8,7 +8,7 @@
 <meta name="description" content="Écoute les morceaux de démo ou connecte ton compte Spotify pour retrouver tes playlists et tes repères de lecture.">
 <title>Sillage V2 — Lecteur web</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<link rel="stylesheet" href="./style.css?v=20">
+<link rel="stylesheet" href="./style.css?v=22">
 <link rel="preload" as="font" type="font/ttf" crossorigin href="fonts/DMSans_700Bold.ttf">
 <link rel="preload" as="image" href="covers/1.jpg">
 </head>
@@ -62,7 +62,9 @@
   </aside>
  </section>
  <aside id="retryPanel" hidden aria-live="polite">
-  <div><strong id="retryTitle"></strong><p id="retryReason"></p></div>
+  <div><strong id="retryTitle"></strong><p id="retryReason"></p>
+   <button id="otherAccount" type="button" hidden>Changer de compte Spotify</button>
+  </div>
   <button id="directPlay" type="button">Réessayer ici</button>
   <button id="dismissRetry" type="button" class="icon" data-icon="close" aria-label="Fermer le message"></button>
  </aside>
@@ -94,8 +96,8 @@
 <audio id="sound" preload="auto" playsinline></audio>
 <noscript>Active JavaScript pour écouter ta playlist.</noscript>
 <script type="importmap">
-{"imports":{"./spotify.js":"./spotify.js?v=21","./playback.js":"./playback.js?v=21"}}
+{"imports":{"./spotify.js":"./spotify.js?v=22","./playback.js":"./playback.js?v=22"}}
 </script>
-<script type="module" src="./app.js?v=21"></script>
+<script type="module" src="./app.js?v=22"></script>
 </body>
 </html>

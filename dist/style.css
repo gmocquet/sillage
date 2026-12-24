@@ -260,7 +260,8 @@ body:has(#mini:not([hidden])) #toast{bottom:calc(90px + env(safe-area-inset-bott
 @keyframes rotate{to{transform:rotate(360deg)}}
 #retryPanel{margin-top:12px;padding:14px 18px;display:grid;align-items:center;gap:14px;grid-template-columns:1fr auto 40px;border:1px solid #ff754547;background:#291f1d;border-radius:16px}
 #retryPanel p{color:#e6d5ce;line-height:1.35;font-size:.93rem;margin-top:3px}
-#retryTitle{overflow-wrap:anywhere}
+#retryTitle,#retryReason{overflow-wrap:anywhere}
+#otherAccount{display:block;color:var(--accent);font-size:.92rem;font-weight:700;min-height:44px;text-align:left}
 #directPlay{font-size:.92rem;font-weight:700;color:#181012;border-radius:24px;padding:10px 15px;background:var(--accent);min-height:44px}
 @media(max-width:640px){
  #retryPanel{grid-template-columns:minmax(0,1fr) 36px;padding:12px 16px}

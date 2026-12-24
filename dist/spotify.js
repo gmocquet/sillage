@@ -9,7 +9,7 @@ const ACCOUNTS = 'https://accounts.spotify.com';
 const API = 'https://api.spotify.com/v1';
 const scopes = [
   'playlist-read-private', 'playlist-read-collaborative', 'streaming',
-  'user-read-private', 'user-read-email', 'user-modify-playback-state'
+  'user-read-private', 'user-read-email', 'user-read-playback-state', 'user-modify-playback-state'
 ].join(' ');
 const expired = 'Ta session Spotify a expiré. Reconnecte-toi.';
 const noStorage = 'Autorise le stockage dans ton navigateur pour te connecter à Spotify.';
@@ -96,7 +96,7 @@ function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-export async function authorize(clientId) {
+export async function authorize(clientId, reviewAccount = false) {
   const id = String(clientId || '').trim().toLowerCase();
   if (!/^[a-f0-9]{32}$/.test(id)) {
     throw failure('Le Client ID Spotify doit contenir 32 caractères, de 0 à 9 et de a à f.');
@@ -116,6 +116,7 @@ export async function authorize(clientId) {
     response_type: 'code', client_id: id, scope: scopes, redirect_uri: redirectURI,
     state, code_challenge_method: 'S256', code_challenge: base64url(new Uint8Array(hash))
   });
+  if (reviewAccount) params.set('show_dialog', 'true');
   location.assign(ACCOUNTS + '/authorize?' + params);
 }
 
@@ -164,8 +165,7 @@ async function request(url, options) {
     });
     // Player writes acknowledge delivery. Spotify's playback state is read
     // separately, so a successful write has no JSON contract to parse.
-    if (response.ok && options.method === 'PUT' &&
-        (url === API + '/me/player' || url.startsWith(API + '/me/player/'))) {
+    if (response.ok && options.method === 'PUT' && url.startsWith(API + '/me/player/')) {
       return null;
     }
     raw = (await response.text()).trim();
@@ -176,14 +176,16 @@ async function request(url, options) {
   if (raw) {
     try { data = JSON.parse(raw); }
     catch {
-      // A transient, non-JSON state read must not undo an accepted command.
-      if (response.ok && options.method === 'GET' && url === API + '/me/player') {
-        return null;
-      }
       if (response.ok) throw failure('Réponse Spotify illisible. Réessaie.');
     }
   }
   const status = response.status;
+  if (response.ok && options.method === 'GET' && url === API + '/me/player') {
+    if (status === 204) return null;
+    if (status !== 200 || typeof data?.is_playing !== 'boolean') {
+      throw failure('État de lecture Spotify incomplet.');
+    }
+  }
   if (response.ok) return data;
   if (status === 429) {
     const reason = data?.error?.reason;
@@ -254,6 +256,14 @@ export async function api(path, method = 'GET', body) {
   const url = API + path;
   const start = generation;
   method = method.toUpperCase();
+  // Never transfer a session or let Spotify default to the active device.
+  if (method !== 'GET' && path.startsWith('/me/player')) {
+    const target = new URL(url);
+    const ids = target.searchParams.getAll('device_id');
+    if (!target.pathname.startsWith('/v1/me/player/') || ids.length !== 1 || !ids[0].trim()) {
+      throw failure('Commande Spotify sans lecteur local.');
+    }
+  }
   for (let attempt = 0; ; attempt++) {
     const access = await token();
     if (start !== generation) throw failure('Session Spotify fermée.');

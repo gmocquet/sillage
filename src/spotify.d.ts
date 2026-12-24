@@ -3,7 +3,7 @@ export function api(path: string, method?: string, payload?: unknown): Promise<u
 export function token(): Promise<string>
 export function authorized(): boolean
 export function getClientId(): string
-export function authorize(clientId: string): Promise<void>
+export function authorize(clientId: string, reviewAccount?: boolean): Promise<void>
 export function logout(): void
 export function profile(): Promise<string>
 export function cachedName(): string
