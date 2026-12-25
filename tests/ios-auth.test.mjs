@@ -15,15 +15,19 @@ const requests=[]
 let destination, page, blocked
 const location={origin,href:origin+'/',search:'',assign(url){destination=new URL(url);page=null}}
 // A page opened beside Sillage. Its address becomes unreadable once it shows Spotify.
+// Like Safari, an open page is found by its name and stays behind.
+const named=new Map()
 const open=(url,name)=>{
  if(blocked)return null
  assert.equal(url,'')
  assert.ok(name)
+ if(named.get(name)?.closed===false)return named.get(name)
  page={closed:false,opener:'sillage',close(){this.closed=true},location:{
   away:false,
   get href(){if(this.away)throw new DOMException('Blocked','SecurityError');return 'about:blank'},
   replace(url){destination=new URL(url)}
  }}
+ if(name!=='_blank')named.set(name,page)
  return page
 }
 const history={replaceState(_state,_title,url){
@@ -44,7 +48,7 @@ for(const [key,value] of Object.entries({window:globalThis,open,location,history
 const auth=await import('../dist/spotify.js')
 auth.configure(client)
 beforeEach(()=>{
- sessionStorage.clear();localStorage.clear();requests.length=0;destination=page=null;blocked=true
+ sessionStorage.clear();localStorage.clear();requests.length=0;destination=page=null;blocked=true;named.clear()
  history.replaceState(null,'','/')
 })
 function callback(state,fields={code:'fixture-code'}){
@@ -236,6 +240,19 @@ test('Spotify opens beside Sillage and its answer signs in the tab that asked',a
  assert.deepEqual([...localStorage.keys()].sort(),['sillage.spotify.link'])
 })
 
+test('asking again shows Spotify in front, not the page left behind',async()=>{
+ blocked=false
+ await auth.authorize()
+ const left=page
+ await auth.authorize()
+ assert.notEqual(page,left)
+ assert.equal(left.closed,true)
+ assert.equal(page.closed,false)
+ auth.endSpotifySession()
+ assert.equal(page.closed,false)
+ page.close()
+})
+
 test('a login refused beside Sillage is reported in the tab that asked',async()=>{
  await beside({error:'access_denied'})
  await assert.rejects(auth.finishLogin(),/annulé/)
@@ -247,9 +264,7 @@ test('a login refused beside Sillage is reported in the tab that asked',async()=
 test('the page that comes back can continue alone when the first tab is gone',async()=>{
  await beside()
  sessionStorage.clear()
- globalThis.name='sillage-spotify'
  auth.adoptLogin()
- assert.equal(globalThis.name,'','a later login must not reuse this page')
  assert.equal(await auth.finishLogin(),true)
  assert.equal(auth.authorized(),true)
 })

@@ -93,9 +93,11 @@ function sharedLink() {
 
 // Spotify opens beside Sillage, never in its place. Call this from the tap
 // itself, before any await, otherwise Safari blocks the new page. Keep its
-// opener: without it the browser refuses to reuse or close the page from here.
+// opener: without it the browser refuses to close the page from here.
 function openPage() {
-  try { page = window.open('', 'sillage-spotify'); }
+  // Safari reuses an open page without showing it: start again with a new one.
+  page?.close();
+  try { page = window.open('', '_blank'); }
   catch { page = null; }
   return page;
 }
@@ -218,8 +220,6 @@ export function loginReady() {
 // The tab that asked may be gone. Let the current one take the answer instead.
 export function adoptLogin() {
   const pending = pendingLogin();
-  // This page becomes Sillage: the next login has to open beside it.
-  window.name = '';
   if (pending) save(WAITING, pending.state);
 }
 
