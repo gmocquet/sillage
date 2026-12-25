@@ -293,7 +293,7 @@ export class Playback {
         const command=this.command
         if(wait===1500){
           // Spotify moves on to the next track by itself after an error.
-          this.quiet()
+          void this.quiet()
           throw error
         }
         await sleep(wait)
@@ -303,12 +303,20 @@ export class Playback {
     }
     throw cancelled()
   }
-  // Pause only if Spotify confirms that this tab is the one playing.
-  private quiet(){
+  // Pause only if Spotify confirms that this tab is the one playing. The next
+  // track may still be loading and start after the pause: look again.
+  private async quiet(){
     const sdk=this.sdk, id=this.webId, command=this.command
-    void this.verifyOutput().then(here=>{
-      if(here&&this.command===command&&this.sdk===sdk&&this.webId===id)return sdk?.pause()
-    }).catch(()=>{})
+    const same=()=>this.command===command&&this.sdk===sdk&&this.webId===id
+    try{
+      for(const wait of [0,500,1000]){
+        if(wait)await sleep(wait)
+        if(!sdk||!same())return
+        if(wait&&(await sdk.getCurrentState())?.paused!==false)continue
+        if(!await this.verifyOutput()||!same())return
+        await sdk.pause()
+      }
+    }catch{/* An unknown state is never a reason to send a command. */}
   }
   resume(song:Song,at:number){
     return this.start(song,at,null,false)
@@ -450,7 +458,7 @@ export class Playback {
         // Clean up a failed start only if Spotify still identifies this tab.
         const {kind,status}=error as {kind?:string,status?:number}
         if(dispatched&&this.sdk===sdk&&!this.pausedAt&&!this.blocked&&
-            kind!=='elsewhere'&&kind!=='unverified'&&kind!=='auth'&&kind!=='playback'&&status!==429)this.quiet()
+            kind!=='elsewhere'&&kind!=='unverified'&&kind!=='auth'&&kind!=='playback'&&status!==429)void this.quiet()
       }
       throw error
     }finally{
