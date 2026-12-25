@@ -214,6 +214,7 @@ async function library(refresh=false){
 async function openPlaylist(p){
  if(live&&p.id===list.id&&p.snapshot===list.snapshot&&(p.total===list.total||(p.total==null&&p.snapshot))){sheet.close();return}
  const key=modal(p.name,'<p id="progress" role="status">Chargement des titres…</p>')
+ const ready=player.ready()
  try{
   let rawCount=0
   const tracks=await auth.loadTracks(p.id,(n,total)=>{
@@ -224,19 +225,34 @@ async function openPlaylist(p){
   // Count every playlist entry, including ones filtered out of playback.
   p.total=rawCount;p.verified=true
   if(!tracks.length)throw new Error('Cette playlist ne contient aucun morceau disponible en streaming.')
+  // Show the tracks once a single tap can start them.
+  $('progress').textContent='Préparation du lecteur…'
+  await ready
+  if(!sheet.open||key!==dialogId)return
   setList(p,tracks)
   sheet.close()
   if(tracks.length<p.total)notify('Les fichiers locaux, podcasts et titres indisponibles ont été ignorés.')
  }catch(e){if(sheet.open&&key===dialogId){if(!auth.authorized()){account.logout();connect(e.message)}else showError(e.message,()=>library())}}
 }
 bind('library',()=>library());bind('change',()=>library())
+let reconnectedAt=0
+// Coming back to Safari may find the player disconnected. Reconnect before the
+// next tap instead of asking for one, but let a lasting outage show.
+function reconnect(){
+ if(!live||document.hidden||player.issue!=='retry'||Date.now()-reconnectedAt<30000)return
+ reconnectedAt=Date.now()
+ player.init()
+}
 function outputLabel(name){
  $('deviceLabel').textContent=name
  if(player.webError&&!auth.authorized()){account.render()}
  if(!live||!order)return
  if(player.webError&&!player.busy&&!retryRequest){
-  retryTrack({target:order.copy(),at:clock()},player.webError)
+  retryTrack({target:order.copy(),at:clock(),idle:true},player.webError)
  }
+ if(player.webError)queueMicrotask(reconnect)
+ // Nothing was playing: once reconnected, there is nothing left to ask.
+ if(player.webId&&retryRequest?.idle){retryRequest=null;$('retryPanel').hidden=true}
  if(retryRequest)updateRetry()
  controls()
 }
@@ -254,7 +270,8 @@ function openDemo(index=0){
 }
 function setList(p,tracks){
  ++loadId;starting=false;retryRequest=pendingAction=null;$('retryPanel').hidden=true
- if(live||p.demo&&player.webId)player.destroy()
+ if(!p.demo)player.leavePlaylist()
+ else if(live||player.webId)player.destroy()
  else player.stopSync()
  applyCues(p,tracks)
  order=new Order(tracks);list=p;live=!p.demo;started=false;ended=false;repeat=false
@@ -273,7 +290,7 @@ function setList(p,tracks){
  audio.loop=false
  if(live){
   if(srcId){srcId=null;audio.removeAttribute('src');audio.load()}
-  player.init()
+  if(!player.webError)player.init()
   if(player.webError&&!retryRequest)retryTrack({target:order.copy(),at:position},player.webError)
  }
  else prepareAudio(order.current,position)
@@ -583,8 +600,8 @@ async function webCommand(action,request=null){
 function startTrack(target,at,{resume=false,msg='',automatic=false}={}){
  const session=list
  if(!player.webId){
+  if(!player.webError||player.issue==='retry')player.init()
   retryTrack({target,at},player.webError||'Préparation du lecteur…')
-  if(!player.webError)player.init()
   return
  }
  return webCommand(async()=>{
@@ -738,7 +755,7 @@ function checkLogin(){
  if(auth.loginReady())completeLogin()
 }
 addEventListener('storage',checkLogin)
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkLogin();draw();if(live){player.poll()}}})
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkLogin();draw();reconnect();if(live)player.poll()}})
 async function completeLogin(){
  const login=auth.finishLogin().then(()=>null,error=>error)
  $('account').disabled=true

@@ -173,7 +173,7 @@ async function setup(t, {
       }
       events.push('api')
       if (method === 'PUT' && url.pathname === '/me/player/play') {
-        if (rejectPlay) throw Object.assign(new Error('Device unavailable'), { status: 404 })
+        if (typeof rejectPlay === 'function' ? rejectPlay() : rejectPlay) throw Object.assign(new Error('Device unavailable'), { status: 404 })
         const player = players.at(-1)
         player.setState(false, payload?.position_ms ?? player.position)
         afterStart?.(player)
@@ -519,3 +519,94 @@ for (const [output, state, pauses] of [['the browser', local, 1], ['another devi
     assert.equal(events.filter(e => e === 'pause').length, pauses)
   })
 }
+
+test('a player that Spotify does not know yet still starts from the first tap', async t => {
+  let opened
+  const { p, calls, events, settle } = await setup(t, { rejectPlay: () => Date.now() - (opened ??= Date.now()) < 3000 })
+  events.length = 0
+  const seconds = await settle(p.play([song], 38, 'mylist'))
+  assert.ok(seconds >= 38 && seconds < 40, 'Started at ' + seconds)
+  assert.ok(p.listening)
+  assert.ok(!events.includes('disconnect'), 'A new player would need another tap')
+  assert.equal(events.filter(e => e === 'activate').length, 1)
+  // Another device may start while Sillage insists: look before every attempt.
+  const order = events.filter(e => e === 'check' || e === 'api')
+  assert.ok(order.length >= 6)
+  order.forEach((event, i) => assert.equal(event, i % 2 ? 'api' : 'check'))
+  assert.ok(calls.filter(c => c.method === 'PUT').every(c => c.payload.position_ms === 38000))
+})
+
+test('Sillage stops insisting as soon as another device plays', async t => {
+  let attempts = 0
+  const { p, settle } = await setup(t, {
+    rejectPlay: () => ++attempts > 0, readPlayback: () => attempts > 1 ? elsewhere : null,
+  })
+  await assert.rejects(settle(p.play([song], 38, 'mylist')), { kind: 'elsewhere' })
+  assert.equal(attempts, 2)
+})
+
+test('changing playlist stops the music but keeps the player ready for the next tap', async t => {
+  const { p, player, events, settle, advance } = await setup(t, { readPlayback: () => local })
+  await settle(p.play([song], 52, 'mylist'))
+  const id = p.webId
+  events.length = 0
+  await settle(p.leavePlaylist())
+  assert.ok(player.paused)
+  assert.equal(p.listening, false)
+  assert.equal(p.webId, id)
+  assert.ok(await settle(p.play([song], 38, 'other')) >= 38)
+  await advance(1000)
+  assert.equal(player.paused, false)
+  assert.ok(!events.includes('disconnect'))
+})
+
+test('a tap made while the previous playlist stops is never paused', async t => {
+  const { p, player, settle, advance } = await setup(t, { readPlayback: () => local })
+  await settle(p.play([song], 52, 'mylist'))
+  const leaving = p.leavePlaylist()
+  await settle(p.play([song], 38, 'other'))
+  await settle(leaving)
+  await advance(1000)
+  assert.equal(player.paused, false)
+  assert.ok(p.listening)
+})
+
+for (const [name, state, stays] of [
+  ['another device is playing', () => elsewhere, true],
+  ['Spotify cannot confirm where the music plays', () => { throw Object.assign(new Error('Offline'), { status: 503 }) }, false],
+]) {
+  test('changing playlist sends no pause when ' + name, async t => {
+    let left = false
+    const { p, events, settle } = await setup(t, { readPlayback: () => left ? state() : null })
+    await settle(p.play([song], 52, 'mylist'))
+    left = true
+    events.length = 0
+    await settle(p.leavePlaylist())
+    assert.ok(!events.includes('pause'))
+    // Without an answer, only a disconnection is sure to stop the old music.
+    assert.equal(events.includes('disconnect'), !stays)
+    assert.ok(await settle(p.ready()), 'The next tap needs a player')
+  })
+}
+
+test('changing playlist during a start cannot let the old track begin', async t => {
+  const { p, events, settle } = await setup(t)
+  const start = p.play([song], 52, 'mylist')
+  const outcome = assert.rejects(settle(start), { cancelled: true })
+  await p.leavePlaylist()
+  await outcome
+  assert.ok(events.includes('disconnect'))
+  assert.ok(await settle(p.ready()))
+})
+
+test('a playlist waits for the player, but not forever', async t => {
+  const { p, settle, destroy } = await setup(t)
+  assert.equal(await settle(p.ready()), true)
+  destroy()
+  const { connect } = window.Spotify.Player.prototype
+  window.Spotify.Player.prototype.connect = async () => true
+  const before = Date.now()
+  assert.equal(await settle(p.ready(5000)), false)
+  assert.ok(Date.now() - before <= 5200)
+  window.Spotify.Player.prototype.connect = connect
+})

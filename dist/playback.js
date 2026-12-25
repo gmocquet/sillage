@@ -167,6 +167,30 @@ export class Playback {
         }
         return ready;
     }
+    async ready(limit = 8000) {
+        await Promise.race([
+            this.init(),
+            sleep(limit)
+        ]);
+        return !!this.webId;
+    }
+    async leavePlaylist() {
+        const starting = !!this.interrupt, playing = this.listening, sdk = this.sdk;
+        this.stopSync();
+        const command = this.command;
+        if (!starting) {
+            if (!playing || !sdk) return;
+            try {
+                if (await this.verifyOutput()) await sdk.pause();
+                return;
+            } catch (e) {
+                const { kind, cancelled: replaced } = e;
+                if (replaced || kind === 'elsewhere' || command !== this.command) return;
+            }
+        }
+        this.release();
+        void this.init();
+    }
     release() {
         ++this.epoch;
         const sdk = this.sdk;
@@ -265,22 +289,31 @@ export class Playback {
             const retryLocal = async ()=>{
                 check();
                 recovered = true;
-                await sleep(350);
-                check();
-                await this.verifyOutput();
-                check();
-                try {
-                    sent = Date.now();
-                    await api(path, 'PUT', playBody(list, at));
+                let unknown;
+                for (const wait of [
+                    350,
+                    700,
+                    1400,
+                    2400
+                ]){
+                    await sleep(wait);
                     check();
-                } catch (e) {
+                    await this.verifyOutput();
                     check();
-                    if (e.status === 404) {
-                        this.release();
-                        this.output(this.label);
+                    try {
+                        sent = Date.now();
+                        await api(path, 'PUT', playBody(list, at));
+                        check();
+                        return;
+                    } catch (e) {
+                        check();
+                        if (e.status !== 404) throw e;
+                        unknown = e;
                     }
-                    throw e;
                 }
+                this.release();
+                this.output(this.label);
+                throw unknown;
             };
             dispatched = true;
             if (payload) {
