@@ -679,3 +679,38 @@ test('a new tap replaces the attempts of a failing track', async t => {
   assert.equal(calls.filter(c => c.method === 'PUT').at(-1).payload.position_ms, 13000)
   assert.ok(p.listening)
 })
+
+test('a failed track stays silent even if Spotify resumes after the first pause', async t => {
+  const { p, player, events, advance, settle } = await setup(t, {
+    readPlayback: () => local,
+    afterStart: player => player.emit('playback_error', { message: 'Playback error' }),
+  })
+  const { pause } = player
+  let pauses = 0
+  player.pause = async () => {
+    await pause.call(player)
+    // The next track was still loading: it starts after the pause.
+    if (++pauses === 1) setTimeout(() => player.setState(false), 200)
+  }
+  await assert.rejects(settle(p.play([song], 52, 'mylist')), { kind: 'playback' })
+  await advance(3000)
+  assert.ok(player.paused)
+  assert.equal(pauses, 2, 'No pause once the player is silent')
+  events.length = 0
+  await advance(5000)
+  assert.deepEqual(events, [], 'The watch ends')
+})
+
+test('silencing a failed track never touches the next choice', async t => {
+  let failing = true
+  const { p, player, advance, settle } = await setup(t, {
+    readPlayback: () => local,
+    afterStart(player) { if (failing) player.emit('playback_error', { message: 'Playback error' }) },
+  })
+  await assert.rejects(settle(p.play([song], 52, 'mylist')), { kind: 'playback' })
+  failing = false
+  await settle(p.play([song], 13, 'mylist'))
+  await advance(3000)
+  assert.equal(player.paused, false)
+  assert.ok(p.listening)
+})

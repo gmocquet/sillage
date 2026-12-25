@@ -273,7 +273,7 @@ export class Playback {
                 if (error.kind !== 'playback') throw error;
                 const command = this.command;
                 if (wait === 1500) {
-                    this.quiet();
+                    void this.quiet();
                     throw error;
                 }
                 await sleep(wait);
@@ -283,11 +283,22 @@ export class Playback {
         }
         throw cancelled();
     }
-    quiet() {
+    async quiet() {
         const sdk = this.sdk, id = this.webId, command = this.command;
-        void this.verifyOutput().then((here)=>{
-            if (here && this.command === command && this.sdk === sdk && this.webId === id) return sdk?.pause();
-        }).catch(()=>{});
+        const same = ()=>this.command === command && this.sdk === sdk && this.webId === id;
+        try {
+            for (const wait of [
+                0,
+                500,
+                1000
+            ]){
+                if (wait) await sleep(wait);
+                if (!sdk || !same()) return;
+                if (wait && (await sdk.getCurrentState())?.paused !== false) continue;
+                if (!await this.verifyOutput() || !same()) return;
+                await sdk.pause();
+            }
+        } catch  {}
     }
     resume(song, at) {
         return this.start(song, at, null, false);
@@ -478,7 +489,7 @@ export class Playback {
                 this.command++;
                 this.listening = false;
                 const { kind, status } = error;
-                if (dispatched && this.sdk === sdk && !this.pausedAt && !this.blocked && kind !== 'elsewhere' && kind !== 'unverified' && kind !== 'auth' && kind !== 'playback' && status !== 429) this.quiet();
+                if (dispatched && this.sdk === sdk && !this.pausedAt && !this.blocked && kind !== 'elsewhere' && kind !== 'unverified' && kind !== 'auth' && kind !== 'playback' && status !== 429) void this.quiet();
             }
             throw error;
         } finally{
