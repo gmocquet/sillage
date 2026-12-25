@@ -44,6 +44,7 @@ const sleep=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms))
 const cancelled=()=>Object.assign(new Error('Commande annulée.'),{cancelled:true})
 const gesture='Touche « Lire ici » pour autoriser le son dans cet onglet.'
 const disconnected='Le lecteur web est déconnecté. Réessaie dans cet onglet.'
+const unplayable='Spotify n’arrive pas à lire ce titre dans ce navigateur.'
 const unverified='Impossible de vérifier si ce compte joue ailleurs. Sillage a bloqué la commande. Réessaie dans un instant.'
 const near=(actual:number, expected:number, sent:number)=>
   actual>=expected-2 && actual<=expected+(Date.now()-sent)/1000+2
@@ -73,7 +74,12 @@ function snapshot(data:State|null):Sample|null{
 }
 
 export class Playback {
+  // One player for the whole life of the page. The SDK gives a second one a new
+  // id but keeps registering the first with Spotify: "Device not found" forever.
+  private player:Player|null=null
+  // The same player, only while it is connected or connecting.
   private sdk:Player|null=null
+  private script:HTMLScriptElement|null=null
   private loading:Promise<void>|null=null
   private finishSetup:(()=>void)|null=null
   private epoch=0
@@ -87,14 +93,14 @@ export class Playback {
   private stale:()=>void
   private notify:(message:string)=>void
   private output:(name:string)=>void
-  private failed:(message:string)=>void
+  private failed:(message:string,again:boolean)=>void
   webId=''
   webError=''
   issue=''
   busy=false
   listening=false
   polling=false
-  constructor(update:(s:Sample)=>void,stale:()=>void,notify:(message:string)=>void,output:(name:string)=>void,failed:(message:string)=>void){
+  constructor(update:(s:Sample)=>void,stale:()=>void,notify:(message:string)=>void,output:(name:string)=>void,failed:(message:string,again:boolean)=>void){
     this.update=update
     this.stale=stale
     this.notify=notify
@@ -114,69 +120,90 @@ export class Playback {
     this.issue=this.webError=''
     let done!:()=>void
     const ready=this.loading=new Promise<void>(resolve=>{done=resolve})
-    const error=(message:string,kind='retry')=>{
-      if(!current())return
-      this.webError=message
-      this.issue=kind
-      const wasPlaying=this.listening
-      this.interrupt?.(tagged(message,kind))
-      this.release()
-      this.output(this.label)
-      if(wasPlaying)this.failed(message)
-    }
-    const timer=setTimeout(()=>error('Le lecteur met trop de temps à se connecter. Vérifie le réseau et réessaie.'),16000)
+    const timer=setTimeout(()=>this.lose('Le lecteur met trop de temps à se connecter. Vérifie le réseau et réessaie.'),16000)
     this.finishSetup=()=>{clearTimeout(timer);done()}
     const launch=()=>{
       if(!current()||this.sdk)return
       try{
-        const sdk=this.sdk=new window.Spotify!.Player({
-          name:'Sillage V2 · Navigateur', volume:0.8,
-          getOAuthToken:cb=>{token().then(access=>{if(current())cb(access)}).catch(e=>
-            error(e.message||'Reconnecte ton compte Spotify.',e.status===401?'auth':'retry'))}
-        })
-        sdk.addListener('ready',({device_id})=>{
-          if(!current()||!device_id)return
-          if(this.webId&&this.webId!==device_id){
-            this.stopSync()
-            this.stale()
-          }
-          this.webId=device_id
-          this.finishSetup?.()
-          this.output(this.label)
-        })
-        sdk.addListener('not_ready',data=>{
-          if(data?.device_id&&this.webId&&data.device_id!==this.webId)return
-          error(disconnected)
-        })
-        sdk.addListener('player_state_changed',state=>{
-          if(!current())return
-          if(this.pausedAt&&(!state?.paused||!sameSong(this.pausedAt.song,snapshot(state))))this.pausedAt=null
-          this.sample(state)
-        })
-        sdk.addListener('autoplay_failed',()=>{
-          if(!current())return
-          this.blocked=true
-          // During a start, wait for the SDK to identify the paused track.
-          if(this.listening&&!this.interrupt){this.stopSync();this.failed(gesture)}
-        })
-        sdk.addListener('playback_error',()=>error('Spotify a interrompu la lecture dans ce navigateur. Réessaie ici.'))
-        sdk.addListener('initialization_error',()=>error('Ce navigateur ne permet pas la lecture protégée. Ouvre la page directement dans Safari ou Chrome et autorise les contenus protégés.','drm'))
-        sdk.addListener('account_error',()=>error('Le lecteur web nécessite un compte Spotify Premium.','auth'))
-        sdk.addListener('authentication_error',()=>error('Spotify a refusé la connexion au lecteur. Reconnecte-toi.','auth'))
-        sdk.connect().then(ok=>{if(!ok)error(disconnected)}).catch(()=>error(disconnected))
-      }catch{error('Impossible de préparer le lecteur Spotify dans ce navigateur.')}
+        this.sdk=this.player??=this.create()
+        this.sdk.connect().then(ok=>ok,()=>false).then(ok=>{if(!ok&&current())this.lose(disconnected)})
+      }catch{this.lose('Impossible de préparer le lecteur Spotify dans ce navigateur.')}
     }
     this.output(this.label)
     if(window.Spotify?.Player)launch()
     else{
       window.onSpotifyWebPlaybackSDKReady=launch
-      const script=document.createElement('script')
-      script.src='https://sdk.scdn.co/spotify-player.js'
-      script.async=true
-      script.onerror=()=>error('Le lecteur Spotify n’a pas pu se charger. Vérifie le réseau et les bloqueurs de contenu.')
-      document.head.appendChild(script)
+      if(!this.script){
+        const script=this.script=document.createElement('script')
+        script.src='https://sdk.scdn.co/spotify-player.js'
+        script.async=true
+        script.onerror=()=>{
+          script.remove()
+          this.script=null
+          if(this.loading&&!this.sdk)this.lose('Le lecteur Spotify n’a pas pu se charger. Vérifie le réseau et les bloqueurs de contenu.')
+        }
+        document.head.appendChild(script)
+      }
     }
     return ready
+  }
+  private create(){
+    const sdk=new window.Spotify!.Player({
+      name:'Sillage V2 · Navigateur', volume:0.8,
+      getOAuthToken:cb=>{
+        const epoch=this.epoch
+        token().then(cb).catch(e=>{
+          // Always answer: the player waits for this before it can reconnect.
+          cb('')
+          if(epoch===this.epoch&&this.sdk)
+            this.lose(e.message||'Reconnecte ton compte Spotify.',e.status===401?'auth':'retry')
+        })
+      }
+    })
+    // Released: the last events of the previous session are of no interest.
+    const on=<K extends keyof Events>(name:K,fn:(data:Events[K])=>void)=>
+      sdk.addListener(name,data=>{if(this.sdk)fn(data)})
+    on('ready',({device_id})=>{
+      if(!device_id)return
+      if(this.webId&&this.webId!==device_id){
+        this.stopSync()
+        this.stale()
+      }
+      this.webId=device_id
+      this.finishSetup?.()
+      this.output(this.label)
+    })
+    on('not_ready',data=>{
+      if(data?.device_id&&this.webId&&data.device_id!==this.webId)return
+      this.lose(disconnected)
+    })
+    on('player_state_changed',state=>{
+      if(this.pausedAt&&(!state?.paused||!sameSong(this.pausedAt.song,snapshot(state))))this.pausedAt=null
+      this.sample(state)
+    })
+    on('autoplay_failed',()=>{
+      this.blocked=true
+      // During a start, wait for the SDK to identify the paused track.
+      if(this.listening&&!this.interrupt){this.stopSync();this.failed(gesture,false)}
+    })
+    // The track failed, not the player: keep it, still registered and unlocked.
+    on('playback_error',()=>{
+      if(this.interrupt)this.interrupt(tagged(unplayable,'playback'))
+      else if(this.listening){this.stopSync();this.failed(unplayable,true)}
+    })
+    on('initialization_error',()=>this.lose('Ce navigateur ne permet pas la lecture protégée. Ouvre la page directement dans Safari ou Chrome et autorise les contenus protégés.','drm'))
+    on('account_error',()=>this.lose('Le lecteur web nécessite un compte Spotify Premium.','auth'))
+    on('authentication_error',()=>this.lose('Spotify a refusé la connexion au lecteur. Reconnecte-toi.','auth'))
+    return sdk
+  }
+  private lose(message:string,kind='retry'){
+    this.webError=message
+    this.issue=kind
+    const wasPlaying=this.listening
+    this.interrupt?.(tagged(message,kind))
+    this.release()
+    this.output(this.label)
+    if(wasPlaying)this.failed(message,kind==='retry')
   }
   // Whether a tap can start the music now. Safari only allows sound from a tap
   // made on a connected player, so wait for it before offering the tracks.
@@ -207,6 +234,8 @@ export class Playback {
   }
   private release(){
     ++this.epoch
+    // The same player comes back with the same id: outdate its commands.
+    ++this.command
     const sdk=this.sdk
     this.finishSetup?.()
     this.finishSetup=null
@@ -254,8 +283,32 @@ export class Playback {
     const paused=this.pausedAt
     return !!(paused&&paused.id===this.webId&&Date.now()<paused.until&&sameSong(song,paused.song)&&Math.abs(paused.seconds-at)<0.6)
   }
-  play(list:Song[],at:number,playlistId?:string|null,automatic=false){
-    return this.start(list[0],at,playBody(list,at,playlistId),automatic,list)
+  // A track may fail to load once. Try again on the same player: the tap has
+  // already unlocked its sound.
+  async play(list:Song[],at:number,playlistId?:string|null,automatic=false){
+    for(const wait of [0,600,1500]){
+      try{return await this.start(list[0],at,playBody(list,at,playlistId),automatic,list)}
+      catch(error){
+        if((error as {kind?:string}).kind!=='playback')throw error
+        const command=this.command
+        if(wait===1500){
+          // Spotify moves on to the next track by itself after an error.
+          this.quiet()
+          throw error
+        }
+        await sleep(wait)
+        if(command!==this.command)throw cancelled()
+        automatic=false
+      }
+    }
+    throw cancelled()
+  }
+  // Pause only if Spotify confirms that this tab is the one playing.
+  private quiet(){
+    const sdk=this.sdk, id=this.webId, command=this.command
+    void this.verifyOutput().then(here=>{
+      if(here&&this.command===command&&this.sdk===sdk&&this.webId===id)return sdk?.pause()
+    }).catch(()=>{})
   }
   resume(song:Song,at:number){
     return this.start(song,at,null,false)
@@ -397,12 +450,7 @@ export class Playback {
         // Clean up a failed start only if Spotify still identifies this tab.
         const {kind,status}=error as {kind?:string,status?:number}
         if(dispatched&&this.sdk===sdk&&!this.pausedAt&&!this.blocked&&
-            kind!=='elsewhere'&&kind!=='unverified'&&kind!=='auth'&&status!==429){
-          const failedCommand=this.command
-          void this.verifyOutput().then(here=>{
-            if(here&&this.command===failedCommand&&this.sdk===sdk&&this.webId===id)return sdk.pause()
-          }).catch(()=>{})
-        }
+            kind!=='elsewhere'&&kind!=='unverified'&&kind!=='auth'&&kind!=='playback'&&status!==429)this.quiet()
       }
       throw error
     }finally{
