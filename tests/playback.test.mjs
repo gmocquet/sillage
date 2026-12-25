@@ -160,7 +160,12 @@ async function setup(t, {
     async getCurrentState() { events.push('state'); return this.state() }
     async pause() { events.push('pause'); this.setState(true) }
     async resume() { events.push('resume'); this.setState(false) }
-    async seek(ms) { events.push(['seek', ms]); this.setState(this.paused, ms) }
+    async seek(ms) {
+      events.push(['seek', ms])
+      this.setState(this.paused, ms)
+      // The SDK tells four times a second where the sound really is.
+      if (!this.paused) setTimeout(() => this.emit('progress', { position: ms + 200 }), 250)
+    }
     async setVolume() {}
     async getVolume() { return 1 }
   }
@@ -713,4 +718,29 @@ test('silencing a failed track never touches the next choice', async t => {
   await advance(3000)
   assert.equal(player.paused, false)
   assert.ok(p.listening)
+})
+
+test('a move within a track is confirmed as soon as the sound moves', async t => {
+  const { p, settle } = await setup(t, { readPlayback: () => local })
+  await settle(p.play([song], 52, 'mylist'))
+  const before = Date.now()
+  assert.equal(await settle(p.seek(96, song)), 96.2)
+  assert.ok(Date.now() - before <= 400)
+})
+
+test('a move that the browser never finishes is not waited for twice', async t => {
+  const { p, player, events, settle } = await setup(t, { readPlayback: () => local })
+  await settle(p.play([song], 52, 'mylist'))
+  // Safari can accept the new position and stay there without any sound. The
+  // state of the player then keeps counting from the old position.
+  player.seek = async ms => { events.push(['seek', ms]) }
+  let before = Date.now()
+  assert.equal(await settle(p.seek(53, song)), null, 'Even close to the current position')
+  assert.ok(Date.now() - before <= 1100)
+  assert.ok(p.listening)
+  events.length = 0
+  before = Date.now()
+  assert.equal(await settle(p.seek(96, song)), null)
+  assert.ok(Date.now() - before <= 100)
+  assert.deepEqual(events, [])
 })
