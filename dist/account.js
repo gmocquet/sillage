@@ -44,11 +44,11 @@ export class Account {
         this.menu(this.name || auth.cachedName() || 'Compte Spotify');
     }
     async signIn() {
-        if (auth.needsSetup() || window.self !== window.top || /ChatGPT/i.test(navigator.userAgent)) return this.setup();
+        if (window.self !== window.top || /ChatGPT/i.test(navigator.userAgent)) return this.setup();
         this.button.disabled = true;
         this.text.textContent = 'Connexion…';
         try {
-            await auth.authorize(auth.getClientId());
+            await auth.authorize();
             this.render();
         } catch (e) {
             this.render();

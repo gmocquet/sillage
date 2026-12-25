@@ -4,17 +4,17 @@
 
 Écoute les six morceaux de démonstration sans compte. Pour lire tes playlists dans cet onglet, choisis **Se connecter**. La lecture Spotify requiert un compte Premium et une application Spotify autorisée pour le Web Playback SDK et la Web API.
 
-Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), ajoute une seule fois cette adresse de retour à ton application, barre oblique finale comprise. La page de connexion la rappelle sous **Première utilisation ? Configurer Spotify**.
+Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), ajoute une seule fois cette adresse de retour à ton application, barre oblique finale comprise. Les **Réglages Spotify** de la bibliothèque la rappellent sous **Première utilisation ? Configurer Spotify**.
 
 ```text
 https://gmocquet.github.io/sillage/
 ```
 
-Utilise uniquement le Client ID public. Saisis ton mot de passe chez Spotify : sa page s’ouvre à côté de Sillage et se referme après la connexion. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur jusqu’à la déconnexion.
+Saisis ton mot de passe uniquement chez Spotify : sa page s’ouvre à côté de Sillage et se referme après la connexion. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur jusqu’à la déconnexion.
 
 ## Déconnexion
 
-**Se déconnecter** efface toutes les données de Sillage dans ce navigateur : la session, le profil, les playlists, le Client ID et les ajustements personnels des repères. Les autres onglets de Sillage sont déconnectés aussi. Garde ton Client ID de côté, car il faudra le coller à la connexion suivante.
+**Se déconnecter** efface toutes les données de Sillage dans ce navigateur : la session, le profil, les playlists et les ajustements personnels des repères. Les autres onglets de Sillage sont déconnectés aussi.
 
 Sillage ouvre ensuite la [page de déconnexion de Spotify](https://accounts.spotify.com/logout), seule capable de fermer la session Spotify de ce navigateur. Elle s’ouvre à côté de Sillage et se referme une fois la session terminée. Si elle reste ouverte, ferme-la. Le lecteur web de Spotify est déconnecté lui aussi. Les autres appareils et l’app Spotify restent connectés.
 
@@ -28,7 +28,15 @@ La vérification et le lancement sont deux requêtes distinctes. Si un autre app
 
 ## Publication
 
-GitHub Actions vérifie les modules JavaScript et lance les tests sous Node.js 24 à chaque proposition de modification et à chaque mise à jour de la branche principale. Seul le contenu de `dist/` est déployé sur Pages après succès. Le déploiement utilise l’environnement GitHub `production`, réservé à la branche `main`. Les tests simulent les échanges avec Spotify. Ils ne valident pas la sortie audio d’un appareil réel.
+GitHub Actions vérifie les modules JavaScript et lance les tests sous Node.js 24 à chaque proposition de modification et à chaque mise à jour de la branche principale. Seul le contenu de `dist/` est déployé sur Pages après succès. Le déploiement utilise l’environnement GitHub `production`, réservé à la branche `main`.
+
+Le Client ID de l’application Spotify vient du secret `SPOTIFY_CLIENT_ID` de cet environnement. Il n’est ni dans le dépôt ni dans les journaux. Il reste lisible dans le site publié et dans l’adresse de connexion à Spotify, comme pour toute application web : ce n’est pas un secret. Sillage n’utilise jamais le Client Secret. Pour changer de valeur :
+
+```sh
+gh secret set SPOTIFY_CLIENT_ID --env production
+```
+
+Relance ensuite la publication depuis l’onglet Actions. Les tests simulent les échanges avec Spotify. Ils ne valident pas la sortie audio d’un appareil réel.
 
 ## Développement local
 
@@ -43,4 +51,4 @@ Modifie `src/playback.ts` et `src/account.ts` pour changer la lecture et le comp
 
 Les tests simulent les réponses de Spotify et les interactions du navigateur. Pour valider le son sur un appareil, lance un titre avec Spotify, écoute le démarrage et vérifie que le compteur avance, puis essaie la pause et la reprise.
 
-Pour ouvrir la démo, lance `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist` et ouvre [le lecteur local](http://127.0.0.1:8000/). Pour tester Spotify en local, ajoute aussi cette adresse de retour à ton application Spotify.
+Pour ouvrir la démo, lance `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist` et ouvre [le lecteur local](http://127.0.0.1:8000/). Pour tester Spotify en local, ajoute aussi cette adresse de retour à ton application Spotify et compile avec `SPOTIFY_CLIENT_ID=ton_client_id node build.mjs`. Git ignore le fichier produit, `dist/config.js`.

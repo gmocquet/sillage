@@ -12,7 +12,6 @@ class Storage extends Map {
 const requests=[]
 const replies=[]
 const sessionKey='sillage.spotify.session'
-const clientKey='sillage.spotify.client'
 const client='ab'.repeat(16)
 const api='https://api.spotify.com/v1/me'
 const oauth='https://accounts.spotify.com/api/token'
@@ -34,7 +33,6 @@ beforeEach(()=>{
   localStorage.clear()
 })
 function signedIn(expired=false){
-  localStorage.setItem(clientKey,client)
   localStorage.setItem('sillage.spotify.link','sample-link')
   sessionStorage.setItem(sessionKey,JSON.stringify({
     id:client,link:'sample-link',access:'sample-access',refresh:'sample-refresh',expires:Date.now()+(expired?-1:3600000)
@@ -48,15 +46,17 @@ function controls(reset){
     setAttribute(name,val){this[name]=val}
   }
   const text={textContent:''}, actions=[]
-  const account=new Account(button,text,()=>actions.push('setup'),name=>actions.push(['menu',name]),reset??(()=>actions.push('reset')))
+  const account=new Account(button,text,message=>actions.push(['setup',message]),name=>actions.push(['menu',name]),reset??(()=>actions.push('reset')))
   return {account,button,text,actions,flags}
 }
-test('signed-out control reads Se connecter and opens first-use setup without network activity',async()=>{
+test('signed-out control reads Se connecter and explains a missing configuration without network activity',async()=>{
   const {button,text,actions,flags}=controls()
   assert.equal(text.textContent,'Se connecter')
   assert.equal(flags.has('connected'),false)
   await button.onclick()
-  assert.deepEqual(actions,['setup'])
+  assert.equal(actions.length,1)
+  assert.match(actions[0][1],/SPOTIFY_CLIENT_ID/)
+  assert.equal(text.textContent,'Se connecter')
   assert.equal(requests.length,0)
 })
 test('sign-out removes the profile from the header before a failing media reset',async()=>{
@@ -78,7 +78,6 @@ test('sign-out removes the profile from the header before a failing media reset'
   assert.equal(controls().text.textContent,'Se connecter')
   assert.equal(sessionStorage.getItem('sillage.spotify.name'),null)
   assert.equal(sessionStorage.getItem(sessionKey),null)
-  assert.equal(auth.getClientId(),client)
   assert.equal(requests.length,1)
 })
 test('a late playlist response cannot restore a signed-out library, including after reload',async()=>{
@@ -130,7 +129,6 @@ test('GET /me supplies the label and account menu, and only the label is cached 
   account.logout()
   assert.equal(auth.cachedName(),'')
   assert.equal(auth.authorized(),false)
-  assert.equal(auth.getClientId(),client)
   assert.equal(text.textContent,'Se connecter')
   assert.equal(actions.at(-1),'reset')
 })
@@ -192,11 +190,10 @@ test('invalid refresh credentials clear the profile and reset the player',async(
   assert.equal(auth.authorized(),false)
   assert.deepEqual(actions,['reset'])
 })
-test('the menu sign-out forgets the Client ID, unlike the cleanup of an expired session',()=>{
+test('the menu sign-out forgets this browser, unlike the cleanup of an expired session',()=>{
   signedIn()
   const {account,text,actions}=controls()
   account.logout()
-  assert.equal(auth.getClientId(),client)
   signedIn()
   account.signOut()
   assert.equal(localStorage.length+sessionStorage.length,0)

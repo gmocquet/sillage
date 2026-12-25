@@ -42,6 +42,7 @@ for(const [key,value] of Object.entries({window:globalThis,open,location,history
  Object.defineProperty(globalThis,key,{configurable:true,writable:true,value})
 }
 const auth=await import('../dist/spotify.js')
+auth.configure(client)
 beforeEach(()=>{
  sessionStorage.clear();localStorage.clear();requests.length=0;destination=page=null;blocked=true
  history.replaceState(null,'','/')
@@ -52,7 +53,7 @@ function callback(state,fields={code:'fixture-code'}){
  history.replaceState(null,'','/?'+params)
 }
 async function begin(){
- await auth.authorize(client)
+ await auth.authorize()
  assert.equal(destination.origin+destination.pathname,'https://accounts.spotify.com/authorize')
  const p=destination.searchParams
  assert.equal(p.get('client_id'),client)
@@ -82,10 +83,7 @@ for(const newTab of [false,true]){
   assert.ok(![...localStorage.values()].some(v=>v.includes(body.get('code_verifier'))||v.includes('fixture-access')||v.includes('fixture-refresh')))
   auth.logout()
   assert.equal(auth.authorized(),false)
-  assert.equal(auth.getClientId(),client)
   await assert.rejects(auth.token())
-  auth.forget()
-  assert.equal(auth.getClientId(),'')
  })
 }
 for(const reason of ['missing','mismatched','expired','separate storage','denied','signed out']){
@@ -122,9 +120,7 @@ test('SDK login uses PKCE, this exact origin and the web player permissions',asy
  assert.equal(destination.searchParams.get('redirect_uri'),location.origin+'/')
  callback(state)
  await auth.finishLogin()
- assert.equal(auth.needsSetup(),false)
  auth.logout()
- assert.equal(auth.needsSetup(),false)
  assert.ok(!auth.authorized())
 })
 
@@ -133,7 +129,7 @@ test('switching asks Spotify to show consent again without any player request',a
  callback(state)
  await auth.finishLogin()
  assert.equal(auth.authorized(),true)
- await auth.authorize(auth.getClientId(),true)
+ await auth.authorize(true)
  assert.equal(auth.authorized(),false)
  assert.equal(destination.searchParams.get('show_dialog'),'true')
  assert.notEqual(destination.searchParams.get('state'),state)
@@ -152,7 +148,6 @@ test('after a sign-out Spotify must show the account until a login succeeds',asy
  await signIn()
  auth.signOut()
  assert.equal(auth.authorized(),false)
- assert.equal(auth.needsSetup(),true)
  // Going back without choosing an account must not restore the silent login.
  await begin()
  assert.equal(dialog(),'true')
@@ -162,7 +157,6 @@ test('after a sign-out Spotify must show the account until a login succeeds',asy
  assert.equal(dialog(),'true')
  // An expired session is not a sign-out: reconnecting stays a single tap.
  auth.logout()
- assert.equal(auth.getClientId(),client)
  await begin()
  assert.equal(dialog(),null)
 })
@@ -176,7 +170,15 @@ test('sign-out leaves no Sillage data behind and spares the other sites of this 
  auth.signOut()
  assert.deepEqual([...localStorage.keys()],['other.site'])
  assert.deepEqual([...sessionStorage.keys()],['other.site'])
- assert.equal(auth.getClientId(),'')
+})
+
+test('the Client ID comes from the configuration and is never stored',async()=>{
+ localStorage.setItem('sillage.spotify.client','cd'.repeat(16))
+ auth.configure(client)
+ assert.equal(localStorage.getItem('sillage.spotify.client'),null)
+ await signIn()
+ assert.equal(destination.searchParams.get('client_id'),client)
+ assert.ok(![...localStorage.values()].some(value=>value.includes(client)))
 })
 
 test('the browser session of Spotify is ended beside Sillage, on a page that closes once it is done',t=>{
@@ -204,7 +206,7 @@ test('without a second page, Spotify still ends its session in this one',()=>{
 // The tab that asked keeps its own storage while Spotify answers in another one.
 async function beside(fields){
  blocked=false
- const login=auth.authorize(client)
+ const login=auth.authorize()
  assert.ok(page,'Safari only allows a page opened by the tap itself')
  await login
  assert.ok(page.opener,'the browser only closes a page that still has its opener')
@@ -229,10 +231,9 @@ test('Spotify opens beside Sillage and its answer signs in the tab that asked',a
  assert.equal(await login,true)
  assert.equal(page.closed,true)
  assert.equal(auth.authorized(),true)
- assert.equal(auth.needsSetup(),false)
  assert.equal(requests.length,1)
  assert.equal(await auth.finishLogin(),false)
- assert.deepEqual([...localStorage.keys()].sort(),['sillage.spotify.client','sillage.spotify.link'])
+ assert.deepEqual([...localStorage.keys()].sort(),['sillage.spotify.link'])
 })
 
 test('a login refused beside Sillage is reported in the tab that asked',async()=>{
@@ -255,7 +256,7 @@ test('the page that comes back can continue alone when the first tab is gone',as
 
 test('only the expected answer is handed to another tab',async()=>{
  blocked=false
- await auth.authorize(client)
+ await auth.authorize()
  const state=destination.searchParams.get('state')
  for(const [value,fields] of [[state+'other'],[undefined],[state,{}]]){
   callback(value,fields)
@@ -273,16 +274,17 @@ test('only the expected answer is handed to another tab',async()=>{
 test('a login that cannot start leaves no empty page behind',async t=>{
  blocked=false
  t.mock.method(localStorage,'setItem',()=>{throw new DOMException('Full','QuotaExceededError')})
- await assert.rejects(auth.authorize(client),/stockage/)
+ await assert.rejects(auth.authorize(),/stockage/)
  assert.equal(page.closed,true)
  page=null
- await assert.rejects(auth.authorize('invalid'),/32 caractères/)
+ const unset=await import('../dist/spotify.js?tab=unset')
+ await assert.rejects(unset.authorize(),/SPOTIFY_CLIENT_ID/)
  assert.equal(page,null)
 })
 
 test('leaving the account switch halfway still asks which account to use',async()=>{
  await signIn()
- await auth.authorize(client,true)
+ await auth.authorize(true)
  await begin()
  assert.equal(dialog(),'true')
 })
