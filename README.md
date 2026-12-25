@@ -44,3 +44,7 @@ Modifie `src/playback.ts` et `src/account.ts` pour changer la lecture et le comp
 Les tests simulent les réponses de Spotify et les interactions du navigateur. Pour valider le son sur un appareil, lance un titre avec Spotify, écoute le démarrage et vérifie que le compteur avance, puis essaie la pause et la reprise.
 
 Pour ouvrir la démo, lance `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist` et ouvre [le lecteur local](http://127.0.0.1:8000/). Pour tester Spotify en local, ajoute aussi cette adresse de retour à ton application Spotify.
+
+## Déploiement
+
+Chaque fusion dans `main` relance les tests, puis publie le site sur GitHub Pages dans l’environnement `production`. Seule la branche `main` peut y déployer.
