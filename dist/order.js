@@ -2,7 +2,13 @@
 export class Order {
  constructor(tracks){
   this.all=tracks;this.current=tracks[0];this.next=tracks.slice(1);this.history=[]
-  this.shuffled=false;this.visited=false;this.custom=false
+  this.shuffled=false;this.visited=false
+ }
+ rank(song){return this.all.indexOf(song)}
+ // True once the tracks to come are no longer simply the rest of the playlist.
+ get custom(){
+  const rest=this.all.slice(this.rank(this.current)+1)
+  return rest.length!==this.next.length||rest.some((song,i)=>song!==this.next[i])
  }
  now(){this.visited=true}
  jump(song,fromHistory=false){
@@ -13,14 +19,17 @@ export class Order {
    this.next=[old,...this.next.filter(x=>x!==song)]
   }else{
    if(this.visited)this.history=[old,...this.history.filter(x=>x!==old)]
-   const at=this.next.indexOf(song)
-   if(at>=0)this.next=[...this.next.slice(at+1),...this.next.slice(0,at)]
-   if(!this.visited&&!this.next.includes(old))this.next.push(old)
+   const skipped=song===this.next[0]
+   // A track picked further down is an aside: the playlist then resumes where it was.
+   this.next=this.next.filter(x=>x!==song)
+   if(!this.visited&&!this.next.includes(old)){
+    const later=skipped?-1:this.next.findIndex(x=>this.rank(x)>this.rank(old))
+    this.next.splice(later<0?this.next.length:later,0,old)
+   }
   }
   this.current=song;this.visited=false
  }
  first(song){
-  this.custom=true
   this.next=[song,...this.next.filter(x=>x!==song)]
   this.history=this.history.filter(x=>x!==song)
  }
@@ -32,10 +41,7 @@ export class Order {
     const j=Math.floor(Math.random()*(i+1));[q[i],q[j]]=[q[j],q[i]]
    }
   }else{
-   this.custom=false
-   const n=this.all.length
-   const pos=this.all.indexOf(this.current)
-   const ranks=new Map(this.all.map((x,i)=>[x,(i+n-pos)%n]))
+   const ranks=new Map(this.all.map((x,i)=>[x,i]))
    q.sort((a,b)=>ranks.get(a)-ranks.get(b))
   }
  }

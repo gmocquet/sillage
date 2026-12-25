@@ -6,6 +6,8 @@
 
 Touche un titre : la lecture démarre aussitôt à son point de départ. Pour cela, Sillage affiche une playlist une fois le lecteur Spotify prêt, garde ce lecteur d’une playlist à l’autre et se reconnecte seul après une coupure. Le bouton **Lire ici** n’apparaît que si le réseau est très lent ou si la coupure survient en pleine écoute, car Safari n’autorise le son qu’après un geste.
 
+Un titre choisi plus loin dans **À suivre** est une parenthèse : après lui, **Titre suivant** reprend la playlist là où elle en était.
+
 Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), ajoute une seule fois cette adresse de retour à ton application, barre oblique finale comprise. Les **Réglages Spotify** de la bibliothèque la rappellent sous **Première utilisation ? Configurer Spotify**.
 
 ```text
