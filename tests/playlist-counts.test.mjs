@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 globalThis.location = new URL('https://sillage.invalid/')
 globalThis.sessionStorage = {
   getItem: key => key === 'sillage.spotify.session'
-    ? JSON.stringify({access: 'test-only', expires: Date.now() + 3600000})
+    ? JSON.stringify({link: 'offline-link', access: 'test-only', expires: Date.now() + 3600000})
     : null
 }
+Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {getItem: () => 'offline-link'}})
 const {playlists, playlistCount, loadTracks} = await import('../dist/spotify.js')
 const item = {item: {id:'track', uri:'spotify:track:track', duration_ms:125000}}
 

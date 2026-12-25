@@ -310,10 +310,12 @@ body:has(#mini:not([hidden])) #toast{bottom:calc(90px + env(safe-area-inset-bott
 #modalBody .copy{margin:0 0 18px;flex-wrap:wrap;padding:9px 10px 9px 14px}
 .copy code{font:.86rem/1.5 var(--mono);flex:1;min-width:8rem;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all}
 .copy button{min-height:44px}
-#modalBody #logout{color:#ffa283}
+#modalBody #logout{color:#ffa283;border-bottom:0}
 #modalBody .identity{display:flex;align-items:center;gap:10px;font-size:1rem;color:#c7c7cb;margin-bottom:12px}
 #modalBody .identity strong{overflow-wrap:anywhere}
 #modalBody #loginError{margin:10px 0}
+#modalBody .setup{margin:14px 0 0;font-size:1rem}
+#modalBody .setup summary{padding:12px 0;color:#ffa984;text-decoration:underline;text-underline-offset:3px}
 #modalBody #login .field{font-family:var(--mono)}
 #modalBody .cta{padding-inline:14px}
 #modalBody button.row{min-height:54px}

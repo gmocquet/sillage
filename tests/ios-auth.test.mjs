@@ -138,10 +138,9 @@ const dialog=()=>destination.searchParams.get('show_dialog')
 
 test('after a sign-out Spotify must show the account until a login succeeds',async()=>{
  await signIn()
- assert.equal(dialog(),null)
  auth.signOut()
  assert.equal(auth.authorized(),false)
- assert.equal(auth.getClientId(),client)
+ assert.equal(auth.needsSetup(),true)
  // Going back without choosing an account must not restore the silent login.
  await begin()
  assert.equal(dialog(),'true')
@@ -151,8 +150,25 @@ test('after a sign-out Spotify must show the account until a login succeeds',asy
  assert.equal(dialog(),'true')
  // An expired session is not a sign-out: reconnecting stays a single tap.
  auth.logout()
+ assert.equal(auth.getClientId(),client)
  await begin()
  assert.equal(dialog(),null)
+})
+
+test('sign-out leaves no Sillage data behind and spares the other sites of this origin',async()=>{
+ await signIn()
+ sessionStorage.setItem('sillage.spotify.name','"Test"')
+ for(const key of ['sillage.cue.list.track','sillage.spotify.signedOut','other.site'])localStorage.setItem(key,'12')
+ sessionStorage.setItem('other.site','12')
+ await begin()
+ auth.signOut()
+ assert.deepEqual([...localStorage.keys()],['other.site'])
+ assert.deepEqual([...sessionStorage.keys()],['other.site'])
+ assert.equal(auth.getClientId(),'')
+})
+
+test('the browser session of Spotify is ended on its own page, without any user data in the address',()=>{
+ assert.equal(auth.logoutURL,'https://accounts.spotify.com/logout')
 })
 
 test('leaving the account switch halfway still asks which account to use',async()=>{
@@ -162,33 +178,50 @@ test('leaving the account switch halfway still asks which account to use',async(
  assert.equal(dialog(),'true')
 })
 
-for(const [name,edit] of [['current',s=>s],['pre-update',({since,...s})=>s]]){
- test('a sign-out reaches another tab holding a '+name+' session without breaking a new login',async t=>{
-  t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000})
-  await signIn()
-  // Each tab has its own sessionStorage and module instance, and shares localStorage.
-  const copy=JSON.stringify(edit(JSON.parse(sessionStorage.getItem('sillage.spotify.session'))))
-  sessionStorage.setItem('sillage.spotify.session',copy)
-  const other=await import('../dist/spotify.js?tab='+name)
-  assert.equal(other.authorized(),true)
-  t.mock.timers.tick(1000)
-  auth.signOut()
-  const state=await begin()
+test('a sign-out reaches another tab without breaking a new login',async()=>{
+ await signIn()
+ // Each tab has its own sessionStorage and module instance, and shares localStorage.
+ const copy=sessionStorage.getItem('sillage.spotify.session')
+ const other=await import('../dist/spotify.js?tab=other')
+ assert.equal(other.authorized(),true)
+ auth.signOut()
+ const inOtherTab=()=>{
   sessionStorage.setItem('sillage.spotify.session',copy)
   sessionStorage.setItem('sillage.spotify.name','"Test"')
-  requests.length=0
-  assert.equal(other.authorized(),false)
-  assert.equal(other.cachedName(),'')
-  await assert.rejects(other.playlists(),{status:401})
-  assert.equal(sessionStorage.getItem('sillage.spotify.session'),null)
-  assert.equal(sessionStorage.getItem('sillage.spotify.name'),null)
-  assert.equal(requests.length,0)
-  t.mock.timers.tick(1000)
-  callback(state)
-  assert.equal(await auth.finishLogin(),true)
-  assert.equal(auth.authorized(),true)
- })
-}
+ }
+ inOtherTab()
+ requests.length=0
+ assert.equal(other.authorized(),false)
+ assert.equal(other.cachedName(),'')
+ await assert.rejects(other.playlists(),{status:401})
+ assert.equal(sessionStorage.getItem('sillage.spotify.session'),null)
+ assert.equal(sessionStorage.getItem('sillage.spotify.name'),null)
+ assert.equal(requests.length,0)
+ // A frozen tab can wake up only after someone else has signed in.
+ await signIn()
+ const current=sessionStorage.getItem('sillage.spotify.session')
+ inOtherTab()
+ assert.equal(other.authorized(),false)
+ sessionStorage.setItem('sillage.spotify.session',current)
+ assert.equal(auth.authorized(),true)
+})
+
+test('signing in from a second tab keeps the first one connected',async()=>{
+ await signIn()
+ const first=sessionStorage.getItem('sillage.spotify.session')
+ sessionStorage.clear()
+ await signIn()
+ sessionStorage.setItem('sillage.spotify.session',first)
+ assert.equal(auth.authorized(),true)
+})
+
+test('a session saved before this version has to sign in again',async()=>{
+ sessionStorage.setItem('sillage.spotify.session',JSON.stringify({
+  id:client,since:Date.now(),access:'old',refresh:'old',expires:Date.now()+3_600_000
+ }))
+ assert.equal(auth.authorized(),false)
+ assert.equal(sessionStorage.getItem('sillage.spotify.session'),null)
+})
 
 test('renewing a token does not outlive a sign-out made in another tab',async t=>{
  t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000})
@@ -196,15 +229,16 @@ test('renewing a token does not outlive a sign-out made in another tab',async t=
  const other=await import('../dist/spotify.js?tab=renewal')
  t.mock.timers.tick(3_600_000)
  const renewal=other.token()
- localStorage.setItem('sillage.spotify.signedOut',String(Date.now()))
- t.mock.timers.tick(1000)
+ localStorage.clear()
  await assert.rejects(renewal)
  assert.equal(other.authorized(),false)
+ assert.equal(sessionStorage.getItem('sillage.spotify.session'),null)
 })
 
 test('sign-out still clears this tab when shared storage is unavailable',async t=>{
  await signIn()
- t.mock.method(localStorage,'setItem',()=>{throw new DOMException('Full','QuotaExceededError')})
+ t.mock.method(localStorage,'removeItem',()=>{throw new DOMException('Blocked','SecurityError')})
  auth.signOut()
  assert.equal(auth.authorized(),false)
+ assert.equal(sessionStorage.length,0)
 })

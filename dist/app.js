@@ -66,11 +66,22 @@ function accountMenu(name){
  rowBtn('myLists','library','Mes playlists')+
  rowBtn('toDemo','play','Écouter la démo')+
  rowBtn('changeAccount','spotify','Changer de compte Spotify')+
- rowBtn('logout','logout','Se déconnecter'))
+ rowBtn('logout','logout','Se déconnecter')+
+ '<p class="sm">Efface aussi le Client ID et tes repères personnels de ce navigateur, puis ouvre la page de déconnexion de Spotify.</p>')
  bind('myLists',()=>library())
  bind('toDemo',()=>{openDemo();sheet.close()})
  bind('changeAccount',switchAccount)
- bind('logout',()=>{account.signOut();notify('Compte déconnecté. Spotify te demandera de confirmer le compte à la prochaine connexion.')})
+ bind('logout',signOut)
+}
+function signOut(){
+ try{account.signOut()}
+ finally{
+  // Open from the tap itself, otherwise Safari blocks the new tab.
+  const page=window.open(auth.logoutURL,'_blank')
+  if(page)page.opener=null
+  else location.assign(auth.logoutURL)
+ }
+ notify('Toutes tes données Sillage sont effacées de ce navigateur.')
 }
 async function switchAccount(){
  // End only this Sillage session. Never sign out other Spotify clients.
@@ -88,18 +99,18 @@ function connect(message=''){
  (ios&&location.protocol==='https:'?'<a class="cta secondary" rel="noreferrer" href="x-safari-https://'+escape(auth.redirectURI.slice('https://'.length))+'">Ouvrir dans Safari</a>':'')+
  (window.self!==window.top?'<a class="cta" rel="noopener noreferrer" target="_blank" href="'+escape(auth.redirectURI)+'">Ouvrir dans le navigateur</a>':'')+
  '<button type="button" class="copyLink" id="copyLink">Copier le lien de Sillage V2</button></div>':''
- const setup='<p class="setup-intro">Dans le <a target="_blank" rel="noopener noreferrer" href="https://developer.spotify.com/dashboard">tableau de bord Spotify</a>, ouvre ton application. Ajoute cette adresse aux <strong>Redirect URIs</strong> sans supprimer les autres, puis enregistre.</p>'+
- '<div class="copy"><code id="redirect" aria-label="Adresse de retour">'+escape(auth.redirectURI)+'</code><button id="copy" type="button">Copier</button></div>'
+ const setup='<details class="details setup"><summary>Première utilisation ? Configurer Spotify</summary>'+
+ '<p class="setup-intro">À faire une seule fois. Dans le <a target="_blank" rel="noopener noreferrer" href="https://developer.spotify.com/dashboard">tableau de bord Spotify</a>, ouvre ton application. Ajoute cette adresse aux <strong>Redirect URIs</strong> sans supprimer les autres, puis enregistre.</p>'+
+ '<div class="copy"><code id="redirect" aria-label="Adresse de retour">'+escape(auth.redirectURI)+'</code><button id="copy" type="button">Copier</button></div>'+
+ '<p class="setup-help">Vérifie que <strong>Web API</strong> et <strong>Web Playback SDK</strong> sont activés dans cette application, puis copie son <strong>Client ID</strong>. Ne saisis jamais le Client Secret.</p>'+
+ (saved?rowBtn('forget','close','Oublier le Client ID'):'')+'</details>'
  modal('Connexion à Spotify',
  (message?'<p role="alert" class="error">'+escape(message)+'</p>':'')+openExternally+
  (window.self!==window.top?'':(
- (saved&&!auth.needsSetup()?'<details class="details"><summary>Adresse de retour Spotify</summary>'+setup+'</details>':setup)+
  '<form id="login"><label for="client">Client ID public</label><input id="client" class="field" placeholder="Colle ton Client ID Spotify" autocapitalize="off" spellcheck="false" autocomplete="off" required value="'+escape(saved)+'">'+
- '<p class="sm">Sillage mémorise cet identifiant dans ce navigateur. Chaque personne retrouve ses propres playlists après connexion. Ton mot de passe se saisit uniquement chez Spotify.</p>'+
  '<p id="loginError" class="error" role="alert" hidden></p>'+
  '<button type="submit" class="cta"><span data-icon="spotify">'+icon('spotify')+'</span>Continuer avec Spotify</button></form>'+
- '<p class="setup-help">La lecture web nécessite Spotify Premium. Vérifie que <strong>Web API</strong> et <strong>Web Playback SDK</strong> sont activés dans ton application Spotify. Ne saisis jamais le Client Secret.</p>'+
- (saved?rowBtn('forget','close','Oublier le Client ID'):'') )))
+ '<p class="sm">Ton e-mail et ton mot de passe se saisissent chez Spotify. Compte Premium requis.</p>'+setup)))
  const copy=async button=>{
   try{await navigator.clipboard.writeText(auth.redirectURI);button.textContent='Copié !'}
   catch{

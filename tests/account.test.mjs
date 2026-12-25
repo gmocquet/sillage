@@ -6,6 +6,8 @@ class Storage extends Map {
   getItem(key){return this.get(key)??null}
   setItem(key,value){this.set(key,String(value))}
   removeItem(key){this.delete(key)}
+  key(index){return [...this.keys()][index]??null}
+  get length(){return this.size}
 }
 const requests=[]
 const replies=[]
@@ -33,8 +35,9 @@ beforeEach(()=>{
 })
 function signedIn(expired=false){
   localStorage.setItem(clientKey,client)
+  localStorage.setItem('sillage.spotify.link','sample-link')
   sessionStorage.setItem(sessionKey,JSON.stringify({
-    id:client,access:'sample-access',refresh:'sample-refresh',expires:Date.now()+(expired?-1:3600000)
+    id:client,link:'sample-link',access:'sample-access',refresh:'sample-refresh',expires:Date.now()+(expired?-1:3600000)
   }))
 }
 function controls(reset){
@@ -189,14 +192,14 @@ test('invalid refresh credentials clear the profile and reset the player',async(
   assert.equal(auth.authorized(),false)
   assert.deepEqual(actions,['reset'])
 })
-test('the menu sign-out is remembered, unlike the cleanup of an expired session',()=>{
+test('the menu sign-out forgets the Client ID, unlike the cleanup of an expired session',()=>{
   signedIn()
   const {account,text,actions}=controls()
   account.logout()
-  assert.equal(localStorage.getItem('sillage.spotify.signedOut'),null)
+  assert.equal(auth.getClientId(),client)
   signedIn()
   account.signOut()
-  assert.ok(Number(localStorage.getItem('sillage.spotify.signedOut'))>0)
+  assert.equal(localStorage.length+sessionStorage.length,0)
   assert.equal(auth.authorized(),false)
   assert.equal(text.textContent,'Se connecter')
   assert.deepEqual(actions,['reset','reset'])
