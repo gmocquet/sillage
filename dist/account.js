@@ -49,6 +49,7 @@ export class Account {
         this.text.textContent = 'Connexion…';
         try {
             await auth.authorize(auth.getClientId());
+            this.render();
         } catch (e) {
             this.render();
             this.setup(e.message);
