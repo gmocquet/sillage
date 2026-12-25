@@ -60,6 +60,8 @@ export class Playback {
     pausedAt = null;
     blocked = false;
     misses = 0;
+    heard = null;
+    stuck = false;
     ignoreUntil = 0;
     update;
     stale;
@@ -166,6 +168,9 @@ export class Playback {
                 this.stopSync();
                 this.failed(gesture, false);
             }
+        });
+        on('progress', ({ position })=>{
+            this.heard = position / 1000;
         });
         on('playback_error', ()=>{
             if (this.interrupt) this.interrupt(tagged(unplayable, 'playback'));
@@ -504,33 +509,22 @@ export class Playback {
     }
     async seek(at, song) {
         const sdk = this.local(), command = ++this.command;
+        if (song && this.stuck) return null;
         await this.verifyOutput();
         if (command !== this.command || this.sdk !== sdk) throw cancelled();
+        this.heard = null;
+        const sent = Date.now();
         await sdk.seek(ms(at));
         this.ignoreUntil = Date.now() + 450;
         if (!song) return at;
-        const sent = Date.now();
-        let last = null, seen = false;
-        for (const wait of [
-            160,
-            270,
-            480,
-            620
-        ]){
-            await sleep(wait);
+        while(Date.now() - sent < 900){
+            await sleep(50);
             if (command !== this.command || this.sdk !== sdk) throw cancelled();
-            const sample = snapshot(await sdk.getCurrentState());
-            if (command !== this.command || this.sdk !== sdk) throw cancelled();
-            if (!sample || sample.loading) continue;
-            seen = true;
-            if (!sameSong(song, sample) || !sample.playing || !near(sample.seconds, at, sent)) {
-                last = null;
-                continue;
-            }
-            if (last !== null && sample.seconds > last + .04) return sample.seconds;
-            last = sample.seconds;
+            const moved = (this.heard ?? NaN) - at;
+            if (moved >= -.3 && moved <= (Date.now() - sent) / 1000 + .5) return this.heard;
         }
-        return seen ? null : undefined;
+        this.stuck = true;
+        return null;
     }
     async repeat(enabled) {
         await this.verifyOutput();

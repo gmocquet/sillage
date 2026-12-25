@@ -19,6 +19,7 @@ interface Events {
   not_ready: {device_id?: string} | undefined
   player_state_changed: State | null
   autoplay_failed: void
+  progress: {position: number}
   playback_error: unknown
   initialization_error: unknown
   authentication_error: unknown
@@ -88,6 +89,9 @@ export class Playback {
   private pausedAt:{id:string,song:Song,seconds:number,until:number}|null=null
   private blocked=false
   private misses=0
+  // Last position reported by the audio, and whether moves get stuck here.
+  private heard:number|null=null
+  private stuck=false
   private ignoreUntil=0
   private update:(value:Sample)=>void
   private stale:()=>void
@@ -186,6 +190,7 @@ export class Playback {
       // During a start, wait for the SDK to identify the paused track.
       if(this.listening&&!this.interrupt){this.stopSync();this.failed(gesture,false)}
     })
+    on('progress',({position})=>{this.heard=position/1000})
     // The track failed, not the player: keep it, still registered and unlocked.
     on('playback_error',()=>{
       if(this.interrupt)this.interrupt(tagged(unplayable,'playback'))
@@ -471,27 +476,28 @@ export class Playback {
     await this.local().pause()
     this.ignoreUntil=Date.now()+350
   }
+  // Move within the track. Returns null when the sound did not follow: the
+  // caller then starts the track again at this point.
   async seek(at:number,song?:Song|null){
     const sdk=this.local(), command=++this.command
+    if(song&&this.stuck)return null
     await this.verifyOutput()
     if(command!==this.command||this.sdk!==sdk)throw cancelled()
+    this.heard=null
+    const sent=Date.now()
     await sdk.seek(ms(at))
     this.ignoreUntil=Date.now()+450
     if(!song)return at
-    const sent=Date.now()
-    let last:number|null=null, seen=false
-    for(const wait of [160,270,480,620]){
-      await sleep(wait)
+    // The state of the player counts on even when the sound is stuck. Only its
+    // progress events come from the audio itself.
+    while(Date.now()-sent<900){
+      await sleep(50)
       if(command!==this.command||this.sdk!==sdk)throw cancelled()
-      const sample=snapshot(await sdk.getCurrentState())
-      if(command!==this.command||this.sdk!==sdk)throw cancelled()
-      if(!sample||sample.loading)continue
-      seen=true
-      if(!sameSong(song,sample)||!sample.playing||!near(sample.seconds,at,sent)){last=null;continue}
-      if(last!==null&&sample.seconds>last+.04)return sample.seconds
-      last=sample.seconds
+      const moved=(this.heard??NaN)-at
+      if(moved>=-.3&&moved<=(Date.now()-sent)/1000+.5)return this.heard
     }
-    return seen?null:undefined
+    this.stuck=true
+    return null
   }
   async repeat(enabled:boolean){
     await this.verifyOutput()

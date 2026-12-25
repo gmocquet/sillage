@@ -608,7 +608,7 @@ async function webCommand(action,request=null){
   player.busy=false
   if(request&&session===list){starting=false;controls()}
   const next=pendingAction;pendingAction=null
-  if(next&&session===list&&!sheet.open)queueMicrotask(next)
+  if(next&&session===list&&(next.always||!sheet.open))queueMicrotask(next)
  }
 }
 function startTrack(target,at,{resume=false,msg='',automatic=false}={}){
@@ -682,12 +682,11 @@ function seek(at,listen=false,automatic=false){
     const confirmed=await player.seek(at,listen?song:null)
     if(list!==session||order.current!==song||pendingAction)return
     if(confirmed===null){
-     // The selected device is paused or has not moved to the requested point.
+     // The sound did not follow: start the track again at this point.
      setTime(at,false)
-     if(automatic){
-      player.stopSync();notify('Spotify n’a pas confirmé le départ. Touche Lecture pour reprendre.')
-     }else pendingAction=()=>playAt(song,at)
-    }else if(confirmed!==undefined)setTime(confirmed,was)
+     pendingAction=()=>automatic?startTrack(order.copy(),at,{automatic}):playAt(song,at)
+     pendingAction.always=true
+    }else setTime(confirmed,was)
    }catch(e){
     if(session===list&&!e.cancelled)setTime(before,was)
     throw e
