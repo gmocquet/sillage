@@ -10,13 +10,13 @@ Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), ajou
 https://gmocquet.github.io/sillage/
 ```
 
-Utilise uniquement le Client ID public. Saisis ton mot de passe chez Spotify. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur jusqu’à la déconnexion.
+Utilise uniquement le Client ID public. Saisis ton mot de passe chez Spotify : sa page s’ouvre à côté de Sillage et se referme après la connexion. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur jusqu’à la déconnexion.
 
 ## Déconnexion
 
 **Se déconnecter** efface toutes les données de Sillage dans ce navigateur : la session, le profil, les playlists, le Client ID et les ajustements personnels des repères. Les autres onglets de Sillage sont déconnectés aussi. Garde ton Client ID de côté, car il faudra le coller à la connexion suivante.
 
-Sillage ouvre ensuite la [page de déconnexion de Spotify](https://accounts.spotify.com/logout), seule capable de fermer la session Spotify de ce navigateur. Elle ne ramène pas à Sillage : ferme-la pour revenir. Le lecteur web de Spotify est déconnecté lui aussi. Les autres appareils et l’app Spotify restent connectés.
+Sillage ouvre ensuite la [page de déconnexion de Spotify](https://accounts.spotify.com/logout), seule capable de fermer la session Spotify de ce navigateur. Elle s’ouvre à côté de Sillage et se referme une fois la session terminée. Si elle reste ouverte, ferme-la. Le lecteur web de Spotify est déconnecté lui aussi. Les autres appareils et l’app Spotify restent connectés.
 
 ## Écoute sur plusieurs appareils
 

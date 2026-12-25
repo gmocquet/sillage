@@ -7,10 +7,10 @@ const SESSION = 'sillage.spotify.session';
 const NAME = 'sillage.spotify.name';
 const LINK = 'sillage.spotify.link';
 const CONFIRM = 'sillage.spotify.confirm';
+const WAITING = 'sillage.spotify.setup';
+const ANSWER = 'sillage.spotify.answer';
 const ACCOUNTS = 'https://accounts.spotify.com';
 const API = 'https://api.spotify.com/v1';
-// Only Spotify can end its own browser session. This page does not come back.
-export const logoutURL = ACCOUNTS + '/logout';
 const scopes = [
   'playlist-read-private', 'playlist-read-collaborative', 'streaming',
   'user-read-private', 'user-read-email', 'user-read-playback-state', 'user-modify-playback-state'
@@ -19,6 +19,7 @@ const expired = 'Ta session Spotify a expiré. Reconnecte-toi.';
 const noStorage = 'Autorise le stockage dans ton navigateur pour te connecter à Spotify.';
 let generation = 0;
 let refreshing;
+let page;
 const cooldown = new Map();
 
 function failure(message, status = 0) {
@@ -89,8 +90,34 @@ function sharedLink() {
   return link;
 }
 
+// Spotify opens beside Sillage, never in its place. Call this from the tap
+// itself, before any await, otherwise Safari blocks the new page. Keep its
+// opener: without it the browser refuses to reuse or close the page from here.
+function openPage() {
+  try { page = window.open('', 'sillage-spotify'); }
+  catch { page = null; }
+  return page;
+}
+
+// Only Spotify can end its own browser session, on its own page.
+export function endSpotifySession() {
+  const url = ACCOUNTS + '/logout';
+  const opened = openPage();
+  if (!opened) { location.assign(url); return; }
+  opened.location.replace(url);
+  // The logout address answers with a redirect. The session is therefore over
+  // as soon as the page belongs to Spotify and can no longer be read from here.
+  const timer = setInterval(() => {
+    try { if (!opened.closed) void opened.location.href; else clearInterval(timer); }
+    catch {
+      clearInterval(timer);
+      setTimeout(() => opened.close(), 1500);
+    }
+  }, 300);
+}
+
 function clearPending() {
-  try { localStorage.removeItem(PENDING); } catch {}
+  try { localStorage.removeItem(PENDING); localStorage.removeItem(ANSWER); } catch {}
   try { sessionStorage.removeItem(PENDING); } catch {}
 }
 
@@ -147,50 +174,88 @@ export async function authorize(clientId, reviewAccount = false) {
     throw failure('Le Client ID Spotify doit contenir 32 caractères, de 0 à 9 et de a à f.');
   }
   if (!globalThis.crypto?.subtle) throw failure('Ouvre cette page en HTTPS dans Safari ou Chrome.');
+  const opened = openPage();
   const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(64)));
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
   // Spotify may still hold a session and would silently return the same account.
   // Without a known login in this browser, make it show which one.
   const confirm = reviewAccount || shared(CONFIRM) === '1' || !shared(LINK);
-  logout();
   try {
-    sessionStorage.setItem('sillage.spotify.setup', 'pending');
+    logout();
+    save(WAITING, state);
     localStorage.setItem(CLIENT, id);
     if (confirm) localStorage.setItem(CONFIRM, '1');
-    localStorage.setItem(PENDING, JSON.stringify({ state, verifier, id, created: Date.now() }));
+    localStorage.setItem(PENDING, JSON.stringify({
+      state, verifier, id, created: Date.now(), beside: Boolean(opened)
+    }));
+  } catch {
+    opened?.close();
+    throw failure(noStorage);
   }
-  catch { throw failure(noStorage); }
   const params = new URLSearchParams({
     response_type: 'code', client_id: id, scope: scopes, redirect_uri: redirectURI,
     state, code_challenge_method: 'S256', code_challenge: base64url(new Uint8Array(hash))
   });
   if (confirm) params.set('show_dialog', 'true');
-  location.assign(ACCOUNTS + '/authorize?' + params);
+  const url = ACCOUNTS + '/authorize?' + params;
+  if (opened) opened.location.replace(url);
+  else location.assign(url);
+}
+
+function answered(query) {
+  return query.has('code') || query.has('error');
+}
+
+// Spotify comes back on the page opened beside Sillage. Leave the answer to the
+// tab that asked. The one-time code is worthless without its pending login.
+export function handOff() {
+  const query = new URLSearchParams(location.search);
+  const pending = pendingLogin();
+  if (!answered(query) || !pending?.beside || pending.state !== query.get('state')) return false;
+  try { localStorage.setItem(ANSWER, location.search); }
+  catch { return false; }
+  history.replaceState(null, '', redirectURI);
+  return true;
+}
+
+export function loginReady() {
+  const pending = pendingLogin();
+  return Boolean(pending && shared(ANSWER) && read(WAITING) === pending.state);
+}
+
+// The tab that asked may be gone. Let the current one take the answer instead.
+export function adoptLogin() {
+  const pending = pendingLogin();
+  // This page becomes Sillage: the next login has to open beside it.
+  window.name = '';
+  if (pending) save(WAITING, pending.state);
 }
 
 export async function finishLogin() {
-  const query = new URLSearchParams(location.search);
+  let query = new URLSearchParams(location.search);
   const pending = pendingLogin();
-  if (!query.has('code') && !query.has('error')) return false;
-  history.replaceState(null, '', redirectURI);
+  if (answered(query)) history.replaceState(null, '', redirectURI);
+  else if (loginReady()) query = new URLSearchParams(shared(ANSWER));
+  else return false;
   if (!pending?.state || pending.state !== query.get('state') || query.getAll('state').length !== 1) {
     throw failure('Connexion expirée ou commencée dans une autre app. Relance la connexion depuis Safari et reste dans ce navigateur.');
   }
   clearPending();
+  page?.close();
   if (query.get('error') === 'access_denied') throw failure('Tu as annulé la connexion à Spotify.');
   if (query.has('error') || !query.get('code')) throw failure('Connexion refusée. Vérifie ton application Spotify.');
   await exchange(pending.id, {
     grant_type: 'authorization_code', code: query.get('code'),
     redirect_uri: redirectURI, code_verifier: pending.verifier
   }, sharedLink());
-  try { sessionStorage.removeItem('sillage.spotify.setup'); } catch {}
+  try { sessionStorage.removeItem(WAITING); } catch {}
   try { localStorage.removeItem(CONFIRM); } catch {}
   return true;
 }
 
 export function needsSetup() {
-  try {return !getClientId() || sessionStorage.getItem('sillage.spotify.setup')==='pending';}
+  try {return !getClientId() || sessionStorage.getItem(WAITING)!==null;}
   catch {return true;}
 }
 

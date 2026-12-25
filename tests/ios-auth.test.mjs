@@ -12,8 +12,20 @@ class Storage extends Map {
 }
 const origin='https://sillage.invalid', client='ab'.repeat(16)
 const requests=[]
-let destination
-const location={origin,href:origin+'/',search:'',assign(url){destination=new URL(url)}}
+let destination, page, blocked
+const location={origin,href:origin+'/',search:'',assign(url){destination=new URL(url);page=null}}
+// A page opened beside Sillage. Its address becomes unreadable once it shows Spotify.
+const open=(url,name)=>{
+ if(blocked)return null
+ assert.equal(url,'')
+ assert.ok(name)
+ page={closed:false,opener:'sillage',close(){this.closed=true},location:{
+  away:false,
+  get href(){if(this.away)throw new DOMException('Blocked','SecurityError');return 'about:blank'},
+  replace(url){destination=new URL(url)}
+ }}
+ return page
+}
 const history={replaceState(_state,_title,url){
  const clean=new URL(url,origin)
  location.href=clean.href;location.search=clean.search
@@ -26,12 +38,12 @@ const fetch=async (url,options)=>{
   return Response.json({items:[{id:'one',name:'Test',items:{total:74}}],total:1,next:null})
  throw new Error('Unexpected request in offline fixture')
 }
-for(const [key,value] of Object.entries({window:globalThis,location,history,fetch,sessionStorage:new Storage(),localStorage:new Storage()})){
+for(const [key,value] of Object.entries({window:globalThis,open,location,history,fetch,sessionStorage:new Storage(),localStorage:new Storage()})){
  Object.defineProperty(globalThis,key,{configurable:true,writable:true,value})
 }
 const auth=await import('../dist/spotify.js')
 beforeEach(()=>{
- sessionStorage.clear();localStorage.clear();requests.length=0;destination=null
+ sessionStorage.clear();localStorage.clear();requests.length=0;destination=page=null;blocked=true
  history.replaceState(null,'','/')
 })
 function callback(state,fields={code:'fixture-code'}){
@@ -167,8 +179,105 @@ test('sign-out leaves no Sillage data behind and spares the other sites of this 
  assert.equal(auth.getClientId(),'')
 })
 
-test('the browser session of Spotify is ended on its own page, without any user data in the address',()=>{
- assert.equal(auth.logoutURL,'https://accounts.spotify.com/logout')
+test('the browser session of Spotify is ended beside Sillage, on a page that closes once it is done',t=>{
+ t.mock.timers.enable({apis:['setInterval','setTimeout']})
+ blocked=false
+ auth.endSpotifySession()
+ assert.equal(destination.href,'https://accounts.spotify.com/logout')
+ assert.ok(page.opener,'the browser only closes a page that still has its opener')
+ // Nothing says yet that Spotify has answered, whatever the network speed.
+ t.mock.timers.tick(20_000)
+ assert.equal(page.closed,false)
+ page.location.away=true
+ t.mock.timers.tick(300)
+ assert.equal(page.closed,false)
+ t.mock.timers.tick(1_500)
+ assert.equal(page.closed,true)
+})
+
+test('without a second page, Spotify still ends its session in this one',()=>{
+ auth.endSpotifySession()
+ assert.equal(page,null)
+ assert.equal(destination.href,'https://accounts.spotify.com/logout')
+})
+
+// The tab that asked keeps its own storage while Spotify answers in another one.
+async function beside(fields){
+ blocked=false
+ const login=auth.authorize(client)
+ assert.ok(page,'Safari only allows a page opened by the tap itself')
+ await login
+ assert.ok(page.opener,'the browser only closes a page that still has its opener')
+ const asking=[...sessionStorage]
+ const other=await import('../dist/spotify.js?tab=answer')
+ sessionStorage.clear()
+ callback(destination.searchParams.get('state'),fields)
+ assert.equal(other.handOff(),true)
+ assert.equal(location.search,'')
+ assert.equal(other.loginReady(),false)
+ assert.equal(await other.finishLogin(),false)
+ assert.equal(requests.length,0)
+ for(const [key,value] of asking)sessionStorage.setItem(key,value)
+}
+
+test('Spotify opens beside Sillage and its answer signs in the tab that asked',async()=>{
+ await beside()
+ assert.equal(auth.loginReady(),true)
+ const login=auth.finishLogin()
+ // The storage event and the return to the tab can both report the same answer.
+ assert.equal(auth.loginReady(),false)
+ assert.equal(await login,true)
+ assert.equal(page.closed,true)
+ assert.equal(auth.authorized(),true)
+ assert.equal(auth.needsSetup(),false)
+ assert.equal(requests.length,1)
+ assert.equal(await auth.finishLogin(),false)
+ assert.deepEqual([...localStorage.keys()].sort(),['sillage.spotify.client','sillage.spotify.link'])
+})
+
+test('a login refused beside Sillage is reported in the tab that asked',async()=>{
+ await beside({error:'access_denied'})
+ await assert.rejects(auth.finishLogin(),/annulé/)
+ assert.equal(auth.authorized(),false)
+ assert.equal(auth.loginReady(),false)
+ assert.equal(requests.length,0)
+})
+
+test('the page that comes back can continue alone when the first tab is gone',async()=>{
+ await beside()
+ sessionStorage.clear()
+ globalThis.name='sillage-spotify'
+ auth.adoptLogin()
+ assert.equal(globalThis.name,'','a later login must not reuse this page')
+ assert.equal(await auth.finishLogin(),true)
+ assert.equal(auth.authorized(),true)
+})
+
+test('only the expected answer is handed to another tab',async()=>{
+ blocked=false
+ await auth.authorize(client)
+ const state=destination.searchParams.get('state')
+ for(const [value,fields] of [[state+'other'],[undefined],[state,{}]]){
+  callback(value,fields)
+  assert.equal(auth.handOff(),false)
+ }
+ callback(state+'other')
+ await assert.rejects(auth.finishLogin())
+ // Without a second page, the answer belongs to this tab.
+ blocked=true
+ callback(await begin())
+ assert.equal(auth.handOff(),false)
+ assert.equal(await auth.finishLogin(),true)
+})
+
+test('a login that cannot start leaves no empty page behind',async t=>{
+ blocked=false
+ t.mock.method(localStorage,'setItem',()=>{throw new DOMException('Full','QuotaExceededError')})
+ await assert.rejects(auth.authorize(client),/stockage/)
+ assert.equal(page.closed,true)
+ page=null
+ await assert.rejects(auth.authorize('invalid'),/32 caractères/)
+ assert.equal(page,null)
 })
 
 test('leaving the account switch halfway still asks which account to use',async()=>{

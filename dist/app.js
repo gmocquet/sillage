@@ -75,12 +75,7 @@ function accountMenu(name){
 }
 function signOut(){
  try{account.signOut()}
- finally{
-  // Open from the tap itself, otherwise Safari blocks the new tab.
-  const page=window.open(auth.logoutURL,'_blank')
-  if(page)page.opener=null
-  else location.assign(auth.logoutURL)
- }
+ finally{auth.endSpotifySession()}
  notify('Toutes tes données Sillage sont effacées de ce navigateur.')
 }
 async function switchAccount(){
@@ -128,8 +123,10 @@ function connect(message=''){
  $('login').onsubmit=async e=>{
   e.preventDefault()
   const btn=$('login').querySelector('button');btn.disabled=true
+  $('loginError').hidden=true
   try{await auth.authorize($('client').value)}
-  catch(e){btn.disabled=false;$('loginError').textContent=e.message;$('loginError').hidden=false}
+  catch(e){$('loginError').textContent=e.message;$('loginError').hidden=false}
+  finally{btn.disabled=false}
  }
  if(saved)bind('forget',()=>{auth.forget();account.render();connect()})
 }
@@ -737,29 +734,47 @@ function checkSession(){
  account.render()
  if(live||playlistCache||$('logout')||$('options')||$('progress'))resetSession()
 }
-addEventListener('storage',checkSession)
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkSession();draw();if(live){player.poll()}}})
-async function start(){
- const pending=new URLSearchParams(location.search).has('code')
+// Spotify has answered on the page opened beside this one.
+function checkLogin(){
+ checkSession()
+ if(auth.loginReady())completeLogin()
+}
+addEventListener('storage',checkLogin)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkLogin();draw();if(live){player.poll()}}})
+async function completeLogin(){
  const login=auth.finishLogin().then(()=>null,error=>error)
- if(pending)$('account').disabled=true
- openDemo()
- fetch('./audio/waves.json').then(res=>res.json()).then(data=>{
-  demo.forEach((track,i)=>{if(data[i]?.peaks?.length)track.peaks=data[i].peaks})
-  if(!live&&order)render()
- }).catch(()=>{/* Keep the built-in demo and its indicative waves. */})
+ $('account').disabled=true
  const error=await login
  account.render()
- if(error){connect(error.message);return}
- if(auth.authorized()){
+ if(error)connect(error.message)
+ else if(auth.authorized()){
   account.refresh()
   player.init()
   library()
  }else if(location.hash==='#connexion')connect()
 }
+// This page only carries the answer of Spotify back to Sillage.
+function leave(){
+ window.close()
+ // Still open: the browser did not let Sillage close it.
+ setTimeout(()=>{
+  modal('Connexion à Spotify','<p>C’est terminé ici. Ferme cette page pour revenir à Sillage.</p><button id="stay" class="cta secondary">Continuer sur cette page</button>')
+  bind('stay',()=>{sheet.close();auth.adoptLogin();start()})
+ },700)
+}
+function start(){
+ if(auth.handOff())return leave()
+ const login=completeLogin()
+ openDemo()
+ fetch('./audio/waves.json').then(res=>res.json()).then(data=>{
+  demo.forEach((track,i)=>{if(data[i]?.peaks?.length)track.peaks=data[i].peaks})
+  if(!live&&order)render()
+ }).catch(()=>{/* Keep the built-in demo and its indicative waves. */})
+ return login
+}
 addEventListener('pageshow',e=>{
  if(e.persisted){
-  checkSession()
+  checkLogin()
   if(auth.authorized())account.refresh()
   if($('login'))$('login').querySelector('button').disabled=false
  }

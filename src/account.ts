@@ -48,7 +48,8 @@ export class Account {
     if(auth.needsSetup()||window.self!==window.top||/ChatGPT/i.test(navigator.userAgent))return this.setup()
     this.button.disabled=true
     this.text.textContent='Connexion…'
-    try{await auth.authorize(auth.getClientId())}
+    // Spotify opens beside Sillage: the button stays usable if it is closed early.
+    try{await auth.authorize(auth.getClientId());this.render()}
     catch(e){this.render();this.setup((e as Error).message)}
   }
   // The user chose to leave: applies to every tab and to the next login.
