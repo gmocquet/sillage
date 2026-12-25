@@ -4,7 +4,7 @@
 
 Écoute les six morceaux de démonstration sans compte. Pour lire tes playlists dans cet onglet, choisis **Se connecter**. La lecture Spotify requiert un compte Premium et une application Spotify autorisée pour le Web Playback SDK et la Web API.
 
-Touche un titre : la lecture démarre aussitôt à son point de départ. Pour cela, Sillage affiche une playlist une fois le lecteur Spotify prêt, garde ce lecteur d’une playlist à l’autre et se reconnecte seul après une coupure. Le bouton **Lire ici** n’apparaît que si le réseau est très lent ou si la coupure survient en pleine écoute, car Safari n’autorise le son qu’après un geste.
+Touche un titre : la lecture démarre aussitôt à son point de départ. Pour cela, Sillage affiche une playlist une fois le lecteur Spotify prêt, garde ce même lecteur tant que la page est ouverte et se reconnecte seul après une coupure, puis reprend le titre demandé. Le bouton **Lire ici** n’apparaît que si le navigateur réclame un nouveau geste pour autoriser le son, ou si Spotify joue déjà sur un autre appareil.
 
 Un titre choisi plus loin dans **À suivre** est une parenthèse : après lui, **Titre suivant** reprend la playlist là où elle en était.
 

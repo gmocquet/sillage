@@ -235,7 +235,15 @@ async function openPlaylist(p){
  }catch(e){if(sheet.open&&key===dialogId){if(!auth.authorized()){account.logout();connect(e.message)}else showError(e.message,()=>library())}}
 }
 bind('library',()=>library());bind('change',()=>library())
-let reconnectedAt=0
+let reconnectedAt=0,resumedAt=0,wantedUntil=0
+// One tap starts at most one track by itself, and only while it is recent.
+document.addEventListener('click',()=>{wantedUntil=Date.now()+30000},true)
+function startWhenReady(){
+ if(!retryRequest?.waiting||retryRequest.idle||!player.webId||player.busy||document.hidden||
+    sheet.open||Date.now()>wantedUntil)return
+ wantedUntil=0
+ retryHere()
+}
 // Coming back to Safari may find the player disconnected. Reconnect before the
 // next tap instead of asking for one, but let a lasting outage show.
 function reconnect(){
@@ -254,13 +262,19 @@ function outputLabel(name){
  // Nothing was playing: once reconnected, there is nothing left to ask.
  if(player.webId&&retryRequest?.idle){retryRequest=null;$('retryPanel').hidden=true}
  if(retryRequest)updateRetry()
+ if(player.webId)queueMicrotask(startWhenReady)
  controls()
 }
-function outputFailure(message){
+function outputFailure(message,again){
  if(!live||!order)return
- const at=clock()
+ const at=clock(),target=order.copy()
  setTime(at,false)
- retryTrack({target:order.copy(),at},message)
+ // Take up an interrupted track again, unless it keeps failing.
+ if(again&&!document.hidden&&Date.now()-resumedAt>60000){
+  resumedAt=Date.now();wantedUntil=resumedAt+30000
+  if(player.webId)return queueMicrotask(()=>startTrack(target,at))
+ }
+ retryTrack({target,at},message)
 }
 bind('info',()=>modal('Onde indicative','<p>Spotify ne fournit pas le signal audio des titres à ce lecteur. Les barres servent de repères visuels. Le curseur et les temps suivent la lecture Spotify.</p><p>Touche un point de l’onde pour aller à cet instant. En démo, les ondes sont calculées à partir des enregistrements.</p>'))
 
@@ -540,7 +554,7 @@ function updateRetry(){
  $('directPlay').disabled=waiting&&!needAuth
  $('otherAccount').hidden=needAuth||retryRequest.kind!=='elsewhere'
  const recheck=['elsewhere','unverified'].includes(retryRequest.kind)
- $('directPlay').textContent=needAuth?'Se reconnecter':player.webId?(recheck?'Vérifier et lire ici':'Lire ici'):waiting?'Connexion…':'Reconnecter le lecteur'
+ $('directPlay').textContent=needAuth?'Se reconnecter':player.webId?(recheck?'Vérifier et lire ici':retryRequest.kind==='playback'?'Réessayer':'Lire ici'):waiting?'Connexion…':'Reconnecter le lecteur'
  if(player.webError)$('retryReason').textContent=player.webError
  else if(waiting)$('retryReason').textContent='Préparation du lecteur de cet onglet…'
  else if(retryRequest.waiting)$('retryReason').textContent='Le lecteur est prêt. Touche « Lire ici » pour démarrer.'
@@ -608,7 +622,11 @@ function startTrack(target,at,{resume=false,msg='',automatic=false}={}){
   // Explicit URIs avoid stale playlist contexts for short, recently edited lists.
   const context=target.custom||target.shuffled||target.all.length<=100?null:session.id
   const tracks=[target.current,...target.next]
-  const confirmed=resume?await player.resume(target.current,at):await player.play(tracks,at,context,automatic)
+  const play=()=>player.play(tracks,at,context,automatic)
+  const confirmed=resume?await player.resume(target.current,at).catch(e=>{
+   if(e.kind==='playback')return play()
+   throw e
+  }):await play()
   if(list!==session||!player.listening)return
   order=target;starting=false;setTime(confirmed,true);render()
   if(msg)notify(msg)

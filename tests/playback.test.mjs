@@ -98,9 +98,12 @@ async function setup(t, {
     return outcome.value
   }
 
+  // As in the real SDK, the first player of a page is the only one Spotify
+  // knows. Another one reports a new id that every command then answers by 404.
   class Player {
     constructor(options) {
       this.options = options
+      this.id = players.length ? 'unknown-' + players.length : localId
       this.handlers = new Map()
       this.online = false
       this.hasTrack = false
@@ -124,7 +127,7 @@ async function setup(t, {
     }
     async connect() {
       this.online = true
-      queueMicrotask(() => { if (this.online) this.emit('ready', { device_id: localId }) })
+      queueMicrotask(() => { if (this.online) this.emit('ready', { device_id: this.id }) })
       return true
     }
     disconnect() { events.push('disconnect'); this.online = false }
@@ -173,8 +176,9 @@ async function setup(t, {
       }
       events.push('api')
       if (method === 'PUT' && url.pathname === '/me/player/play') {
-        if (typeof rejectPlay === 'function' ? rejectPlay() : rejectPlay) throw Object.assign(new Error('Device unavailable'), { status: 404 })
-        const player = players.at(-1)
+        const known = players[0].online && url.searchParams.get('device_id') === localId
+        if (!known || (typeof rejectPlay === 'function' ? rejectPlay() : rejectPlay)) throw Object.assign(new Error('Device unavailable'), { status: 404 })
+        const player = players[0]
         player.setState(false, payload?.position_ms ?? player.position)
         afterStart?.(player)
       }
@@ -192,6 +196,7 @@ async function setup(t, {
     p.destroy()
   }
   function assertLocalOnly() {
+    assert.equal(players.length, 1, 'A second player would never be known to Spotify')
     assert.ok(!events.includes('fetch'), 'Code bypassed the mocked Spotify API')
     for (const { path, url, method } of calls) {
       assert.notEqual(url.pathname, '/me/player/devices', 'No device discovery is necessary')
@@ -263,7 +268,7 @@ for (const [name, options] of [
 
 for (const [event, data] of [
   ['not_ready', { device_id: localId }],
-  ['playback_error', { message: 'Playback unavailable' }],
+  ['playback_error', { message: 'Playback error' }],
   ['autoplay_failed', undefined],
 ]) {
   test(event + ' after confirmed playback reports the loss without switching devices', async t => {
@@ -609,4 +614,68 @@ test('a playlist waits for the player, but not forever', async t => {
   assert.equal(await settle(p.ready(5000)), false)
   assert.ok(Date.now() - before <= 5200)
   window.Spotify.Player.prototype.connect = connect
+})
+
+for (const [name, lose] of [
+  ['the connection is cut', ({ player }) => player.emit('not_ready', { device_id: localId })],
+  ['the user signs out and in again', ({ p }) => p.destroy()],
+]) {
+  test('one tap plays after ' + name, async t => {
+    const context = await setup(t)
+    const { p, events, settle } = context
+    await settle(p.play([song], 52, 'mylist'))
+    lose(context)
+    assert.equal(p.webId, '')
+    assert.ok(await settle(p.ready()))
+    events.length = 0
+    assert.ok(await settle(p.play([song], 38, 'mylist')) >= 38)
+    assert.equal(events.filter(e => e === 'api').length, 1, 'Spotify knows this player at once')
+  })
+}
+
+test('a track that fails to load is tried again on the same player', async t => {
+  let failures = 2
+  const { p, events, failed, calls, settle } = await setup(t, {
+    readPlayback: () => local,
+    afterStart(player) { if (failures-- > 0) player.emit('playback_error', { message: 'Playback error' }) },
+  })
+  events.length = 0
+  assert.ok(await settle(p.play([song], 52, 'mylist')) >= 52)
+  assert.ok(p.listening)
+  assert.ok(!events.includes('disconnect'))
+  assert.ok(!events.includes('pause'), 'A new attempt must not be stopped by the previous one')
+  assert.equal(calls.filter(c => c.method === 'PUT').length, 3)
+  assert.deepEqual(failed, [])
+})
+
+test('a track that never loads is reported, and the next one is not left playing', async t => {
+  const { p, player, events, advance, settle } = await setup(t, {
+    readPlayback: () => local,
+    // Spotify moves on to the next track by itself after an error.
+    afterStart: player => player.emit('playback_error', { message: 'Playback error' }),
+  })
+  events.length = 0
+  await assert.rejects(settle(p.play([song], 52, 'mylist')), { kind: 'playback' })
+  await advance(500)
+  assert.equal(p.listening, false)
+  assert.ok(player.paused)
+  assert.ok(!events.includes('disconnect'))
+  assert.ok(p.webId, 'The player stays available for another track')
+  assert.equal(p.webError, '')
+})
+
+test('a new tap replaces the attempts of a failing track', async t => {
+  let failing = true
+  const { p, calls, advance, settle } = await setup(t, {
+    readPlayback: () => local,
+    afterStart(player) { if (failing) player.emit('playback_error', { message: 'Playback error' }) },
+  })
+  const first = assert.rejects(p.play([song], 52, 'mylist'), { cancelled: true })
+  await advance(300)
+  failing = false
+  assert.ok(await settle(p.play([song], 13, 'mylist')) >= 13)
+  await advance(3000)
+  await first
+  assert.equal(calls.filter(c => c.method === 'PUT').at(-1).payload.position_ms, 13000)
+  assert.ok(p.listening)
 })

@@ -6,6 +6,7 @@ const cancelled = ()=>Object.assign(new Error('Commande annulée.'), {
     });
 const gesture = 'Touche « Lire ici » pour autoriser le son dans cet onglet.';
 const disconnected = 'Le lecteur web est déconnecté. Réessaie dans cet onglet.';
+const unplayable = 'Spotify n’arrive pas à lire ce titre dans ce navigateur.';
 const unverified = 'Impossible de vérifier si ce compte joue ailleurs. Sillage a bloqué la commande. Réessaie dans un instant.';
 const near = (actual, expected, sent)=>actual >= expected - 2 && actual <= expected + (Date.now() - sent) / 1000 + 2;
 const tagged = (message, kind = 'retry')=>Object.assign(new Error(message), {
@@ -48,7 +49,9 @@ function snapshot(data) {
     };
 }
 export class Playback {
+    player = null;
     sdk = null;
+    script = null;
     loading = null;
     finishSetup = null;
     epoch = 0;
@@ -90,17 +93,7 @@ export class Playback {
         const ready = this.loading = new Promise((resolve)=>{
             done = resolve;
         });
-        const error = (message, kind = 'retry')=>{
-            if (!current()) return;
-            this.webError = message;
-            this.issue = kind;
-            const wasPlaying = this.listening;
-            this.interrupt?.(tagged(message, kind));
-            this.release();
-            this.output(this.label);
-            if (wasPlaying) this.failed(message);
-        };
-        const timer = setTimeout(()=>error('Le lecteur met trop de temps à se connecter. Vérifie le réseau et réessaie.'), 16000);
+        const timer = setTimeout(()=>this.lose('Le lecteur met trop de temps à se connecter. Vérifie le réseau et réessaie.'), 16000);
         this.finishSetup = ()=>{
             clearTimeout(timer);
             done();
@@ -108,64 +101,92 @@ export class Playback {
         const launch = ()=>{
             if (!current() || this.sdk) return;
             try {
-                const sdk = this.sdk = new window.Spotify.Player({
-                    name: 'Sillage V2 · Navigateur',
-                    volume: 0.8,
-                    getOAuthToken: (cb)=>{
-                        token().then((access)=>{
-                            if (current()) cb(access);
-                        }).catch((e)=>error(e.message || 'Reconnecte ton compte Spotify.', e.status === 401 ? 'auth' : 'retry'));
-                    }
+                this.sdk = this.player ??= this.create();
+                this.sdk.connect().then((ok)=>ok, ()=>false).then((ok)=>{
+                    if (!ok && current()) this.lose(disconnected);
                 });
-                sdk.addListener('ready', ({ device_id })=>{
-                    if (!current() || !device_id) return;
-                    if (this.webId && this.webId !== device_id) {
-                        this.stopSync();
-                        this.stale();
-                    }
-                    this.webId = device_id;
-                    this.finishSetup?.();
-                    this.output(this.label);
-                });
-                sdk.addListener('not_ready', (data)=>{
-                    if (data?.device_id && this.webId && data.device_id !== this.webId) return;
-                    error(disconnected);
-                });
-                sdk.addListener('player_state_changed', (state)=>{
-                    if (!current()) return;
-                    if (this.pausedAt && (!state?.paused || !sameSong(this.pausedAt.song, snapshot(state)))) this.pausedAt = null;
-                    this.sample(state);
-                });
-                sdk.addListener('autoplay_failed', ()=>{
-                    if (!current()) return;
-                    this.blocked = true;
-                    if (this.listening && !this.interrupt) {
-                        this.stopSync();
-                        this.failed(gesture);
-                    }
-                });
-                sdk.addListener('playback_error', ()=>error('Spotify a interrompu la lecture dans ce navigateur. Réessaie ici.'));
-                sdk.addListener('initialization_error', ()=>error('Ce navigateur ne permet pas la lecture protégée. Ouvre la page directement dans Safari ou Chrome et autorise les contenus protégés.', 'drm'));
-                sdk.addListener('account_error', ()=>error('Le lecteur web nécessite un compte Spotify Premium.', 'auth'));
-                sdk.addListener('authentication_error', ()=>error('Spotify a refusé la connexion au lecteur. Reconnecte-toi.', 'auth'));
-                sdk.connect().then((ok)=>{
-                    if (!ok) error(disconnected);
-                }).catch(()=>error(disconnected));
             } catch  {
-                error('Impossible de préparer le lecteur Spotify dans ce navigateur.');
+                this.lose('Impossible de préparer le lecteur Spotify dans ce navigateur.');
             }
         };
         this.output(this.label);
         if (window.Spotify?.Player) launch();
         else {
             window.onSpotifyWebPlaybackSDKReady = launch;
-            const script = document.createElement('script');
-            script.src = 'https://sdk.scdn.co/spotify-player.js';
-            script.async = true;
-            script.onerror = ()=>error('Le lecteur Spotify n’a pas pu se charger. Vérifie le réseau et les bloqueurs de contenu.');
-            document.head.appendChild(script);
+            if (!this.script) {
+                const script = this.script = document.createElement('script');
+                script.src = 'https://sdk.scdn.co/spotify-player.js';
+                script.async = true;
+                script.onerror = ()=>{
+                    script.remove();
+                    this.script = null;
+                    if (this.loading && !this.sdk) this.lose('Le lecteur Spotify n’a pas pu se charger. Vérifie le réseau et les bloqueurs de contenu.');
+                };
+                document.head.appendChild(script);
+            }
         }
         return ready;
+    }
+    create() {
+        const sdk = new window.Spotify.Player({
+            name: 'Sillage V2 · Navigateur',
+            volume: 0.8,
+            getOAuthToken: (cb)=>{
+                const epoch = this.epoch;
+                token().then(cb).catch((e)=>{
+                    cb('');
+                    if (epoch === this.epoch && this.sdk) this.lose(e.message || 'Reconnecte ton compte Spotify.', e.status === 401 ? 'auth' : 'retry');
+                });
+            }
+        });
+        const on = (name, fn)=>sdk.addListener(name, (data)=>{
+                if (this.sdk) fn(data);
+            });
+        on('ready', ({ device_id })=>{
+            if (!device_id) return;
+            if (this.webId && this.webId !== device_id) {
+                this.stopSync();
+                this.stale();
+            }
+            this.webId = device_id;
+            this.finishSetup?.();
+            this.output(this.label);
+        });
+        on('not_ready', (data)=>{
+            if (data?.device_id && this.webId && data.device_id !== this.webId) return;
+            this.lose(disconnected);
+        });
+        on('player_state_changed', (state)=>{
+            if (this.pausedAt && (!state?.paused || !sameSong(this.pausedAt.song, snapshot(state)))) this.pausedAt = null;
+            this.sample(state);
+        });
+        on('autoplay_failed', ()=>{
+            this.blocked = true;
+            if (this.listening && !this.interrupt) {
+                this.stopSync();
+                this.failed(gesture, false);
+            }
+        });
+        on('playback_error', ()=>{
+            if (this.interrupt) this.interrupt(tagged(unplayable, 'playback'));
+            else if (this.listening) {
+                this.stopSync();
+                this.failed(unplayable, true);
+            }
+        });
+        on('initialization_error', ()=>this.lose('Ce navigateur ne permet pas la lecture protégée. Ouvre la page directement dans Safari ou Chrome et autorise les contenus protégés.', 'drm'));
+        on('account_error', ()=>this.lose('Le lecteur web nécessite un compte Spotify Premium.', 'auth'));
+        on('authentication_error', ()=>this.lose('Spotify a refusé la connexion au lecteur. Reconnecte-toi.', 'auth'));
+        return sdk;
+    }
+    lose(message, kind = 'retry') {
+        this.webError = message;
+        this.issue = kind;
+        const wasPlaying = this.listening;
+        this.interrupt?.(tagged(message, kind));
+        this.release();
+        this.output(this.label);
+        if (wasPlaying) this.failed(message, kind === 'retry');
     }
     async ready(limit = 8000) {
         await Promise.race([
@@ -193,6 +214,7 @@ export class Playback {
     }
     release() {
         ++this.epoch;
+        ++this.command;
         const sdk = this.sdk;
         this.finishSetup?.();
         this.finishSetup = null;
@@ -239,8 +261,33 @@ export class Playback {
         const paused = this.pausedAt;
         return !!(paused && paused.id === this.webId && Date.now() < paused.until && sameSong(song, paused.song) && Math.abs(paused.seconds - at) < 0.6);
     }
-    play(list, at, playlistId, automatic = false) {
-        return this.start(list[0], at, playBody(list, at, playlistId), automatic, list);
+    async play(list, at, playlistId, automatic = false) {
+        for (const wait of [
+            0,
+            600,
+            1500
+        ]){
+            try {
+                return await this.start(list[0], at, playBody(list, at, playlistId), automatic, list);
+            } catch (error) {
+                if (error.kind !== 'playback') throw error;
+                const command = this.command;
+                if (wait === 1500) {
+                    this.quiet();
+                    throw error;
+                }
+                await sleep(wait);
+                if (command !== this.command) throw cancelled();
+                automatic = false;
+            }
+        }
+        throw cancelled();
+    }
+    quiet() {
+        const sdk = this.sdk, id = this.webId, command = this.command;
+        void this.verifyOutput().then((here)=>{
+            if (here && this.command === command && this.sdk === sdk && this.webId === id) return sdk?.pause();
+        }).catch(()=>{});
     }
     resume(song, at) {
         return this.start(song, at, null, false);
@@ -431,12 +478,7 @@ export class Playback {
                 this.command++;
                 this.listening = false;
                 const { kind, status } = error;
-                if (dispatched && this.sdk === sdk && !this.pausedAt && !this.blocked && kind !== 'elsewhere' && kind !== 'unverified' && kind !== 'auth' && status !== 429) {
-                    const failedCommand = this.command;
-                    void this.verifyOutput().then((here)=>{
-                        if (here && this.command === failedCommand && this.sdk === sdk && this.webId === id) return sdk.pause();
-                    }).catch(()=>{});
-                }
+                if (dispatched && this.sdk === sdk && !this.pausedAt && !this.blocked && kind !== 'elsewhere' && kind !== 'unverified' && kind !== 'auth' && kind !== 'playback' && status !== 429) this.quiet();
             }
             throw error;
         } finally{
