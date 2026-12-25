@@ -12,6 +12,10 @@ Object.defineProperty(globalThis, 'sessionStorage', {configurable: true, value: 
   setItem: (key, value) => storage.set(key, String(value)),
   removeItem: key => storage.delete(key)
 }})
+Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {
+  getItem: key => key === 'sillage.spotify.link' ? 'offline-link' : null,
+  setItem() {}, removeItem() {}
+}})
 globalThis.fetch = async (url, options) => {
   requests.push({url: new URL(url), ...options})
   if (!replies.length) throw new Error('Unexpected request in offline test')
@@ -22,7 +26,7 @@ beforeEach(() => {
   requests.length = replies.length = 0
   storage.clear()
   sessionStorage.setItem('sillage.spotify.session', JSON.stringify({
-    access: fake, refresh: 'offline-refresh-fixture', expires: Date.now() + 3600000
+    link: 'offline-link', access: fake, refresh: 'offline-refresh-fixture', expires: Date.now() + 3600000
   }))
 })
 
@@ -147,7 +151,7 @@ test('switching to a second account checks it independently and never controls t
   playback.destroy()
   logout()
   sessionStorage.setItem('sillage.spotify.session',JSON.stringify({
-    access:'second-fixture',expires:Date.now()+3600000
+    link:'offline-link',access:'second-fixture',expires:Date.now()+3600000
   }))
   replies.push(new Response(null,{status:204}),new Response(null,{status:204}))
   await playback.init()

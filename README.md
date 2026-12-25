@@ -4,17 +4,19 @@
 
 Écoute les six morceaux de démonstration sans compte. Pour lire tes playlists dans cet onglet, choisis **Se connecter**. La lecture Spotify requiert un compte Premium et une application Spotify autorisée pour le Web Playback SDK et la Web API.
 
-Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), ajoute cette adresse de retour à ton application, barre oblique finale comprise.
+Dans le [tableau de bord Spotify](https://developer.spotify.com/dashboard), ajoute une seule fois cette adresse de retour à ton application, barre oblique finale comprise. La page de connexion la rappelle sous **Première utilisation ? Configurer Spotify**.
 
 ```text
 https://gmocquet.github.io/sillage/
 ```
 
-Utilise uniquement le Client ID public. Saisis ton mot de passe chez Spotify. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur.
+Utilise uniquement le Client ID public. Saisis ton mot de passe chez Spotify. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur jusqu’à la déconnexion.
 
 ## Déconnexion
 
-**Se déconnecter** efface la session, le profil et les playlists de Sillage dans tous les onglets de ce navigateur. Spotify garde sa propre session. À la connexion suivante, il affiche donc le compte à confirmer au lieu de le reconnecter sans rien demander. Pour en utiliser un autre, choisis **Ce n’est pas vous ?** sur cette page. Les autres appareils et l’app Spotify restent connectés.
+**Se déconnecter** efface toutes les données de Sillage dans ce navigateur : la session, le profil, les playlists, le Client ID et les ajustements personnels des repères. Les autres onglets de Sillage sont déconnectés aussi. Garde ton Client ID de côté, car il faudra le coller à la connexion suivante.
+
+Sillage ouvre ensuite la [page de déconnexion de Spotify](https://accounts.spotify.com/logout), seule capable de fermer la session Spotify de ce navigateur. Elle ne ramène pas à Sillage : ferme-la pour revenir. Le lecteur web de Spotify est déconnecté lui aussi. Les autres appareils et l’app Spotify restent connectés.
 
 ## Écoute sur plusieurs appareils
 

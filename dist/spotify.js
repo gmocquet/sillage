@@ -5,10 +5,12 @@ const CLIENT = 'sillage.spotify.client';
 const PENDING = 'sillage.spotify.login';
 const SESSION = 'sillage.spotify.session';
 const NAME = 'sillage.spotify.name';
-const SIGNED_OUT = 'sillage.spotify.signedOut';
+const LINK = 'sillage.spotify.link';
 const CONFIRM = 'sillage.spotify.confirm';
 const ACCOUNTS = 'https://accounts.spotify.com';
 const API = 'https://api.spotify.com/v1';
+// Only Spotify can end its own browser session. This page does not come back.
+export const logoutURL = ACCOUNTS + '/logout';
 const scopes = [
   'playlist-read-private', 'playlist-read-collaborative', 'streaming',
   'user-read-private', 'user-read-email', 'user-read-playback-state', 'user-modify-playback-state'
@@ -50,11 +52,12 @@ function dropSession() {
   sessionStorage.removeItem(NAME);
 }
 
-// Each tab keeps its own tokens, but a sign-out applies to all of them. Compare
-// dates on every use because a frozen iOS tab can miss the storage event.
+// Each tab keeps its own tokens, tied to a random link shared by all of them.
+// A sign-out erases the link. Check it on every use because a frozen iOS tab
+// can miss the storage event.
 function currentSession() {
   const session = read(SESSION);
-  if (!session || Number(shared(SIGNED_OUT)) <= (session.since || 0)) return session;
+  if (!session || (session.link && session.link === shared(LINK))) return session;
   // Leave the pending login alone: another tab may be signing in again.
   dropSession();
   return null;
@@ -79,6 +82,13 @@ function pendingLogin() {
   return null;
 }
 
+function sharedLink() {
+  const link = shared(LINK) || base64url(crypto.getRandomValues(new Uint8Array(16)));
+  try { localStorage.setItem(LINK, link); }
+  catch { throw failure(noStorage); }
+  return link;
+}
+
 function clearPending() {
   try { localStorage.removeItem(PENDING); } catch {}
   try { sessionStorage.removeItem(PENDING); } catch {}
@@ -91,14 +101,18 @@ export function logout() {
   } catch { throw failure(noStorage); }
 }
 
-// Spotify keeps its own session in the browser and would silently return the
-// same account. Remember the sign-out so the next login has to show it.
+// Other projects share this origin on GitHub Pages: erase Sillage keys only.
+function erase(storage) {
+  const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index));
+  for (const key of keys) if (key.startsWith('sillage.')) storage.removeItem(key);
+}
+
+// Leave nothing behind: tokens, name, Client ID and personal cues.
 export function signOut() {
   logout();
-  try {
-    localStorage.setItem(CONFIRM, '1');
-    localStorage.setItem(SIGNED_OUT, String(Date.now()));
-  } catch { /* This tab is already signed out. */ }
+  erase(sessionStorage);
+  try { erase(localStorage); }
+  catch { /* Blocked storage holds no data, and this tab is already signed out. */ }
 }
 
 export function forget() {
@@ -136,7 +150,9 @@ export async function authorize(clientId, reviewAccount = false) {
   const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
   const verifier = base64url(crypto.getRandomValues(new Uint8Array(64)));
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
-  const confirm = reviewAccount || shared(CONFIRM) === '1';
+  // Spotify may still hold a session and would silently return the same account.
+  // Without a known login in this browser, make it show which one.
+  const confirm = reviewAccount || shared(CONFIRM) === '1' || !shared(LINK);
   logout();
   try {
     sessionStorage.setItem('sillage.spotify.setup', 'pending');
@@ -167,7 +183,7 @@ export async function finishLogin() {
   await exchange(pending.id, {
     grant_type: 'authorization_code', code: query.get('code'),
     redirect_uri: redirectURI, code_verifier: pending.verifier
-  });
+  }, sharedLink());
   try { sessionStorage.removeItem('sillage.spotify.setup'); } catch {}
   try { localStorage.removeItem(CONFIRM); } catch {}
   return true;
@@ -245,7 +261,7 @@ async function request(url, options) {
   throw failure(message, status);
 }
 
-async function exchange(id, params, since = Date.now()) {
+async function exchange(id, params, link) {
   const start = generation;
   let data;
   try {
@@ -260,7 +276,7 @@ async function exchange(id, params, since = Date.now()) {
   if (start !== generation) throw failure('Session Spotify fermée.');
   if (!data?.access_token) throw failure('Spotify n’a pas confirmé la connexion. Réessaie.');
   save(SESSION, {
-    id, since, access: data.access_token, refresh: data.refresh_token || params.refresh_token,
+    id, link, access: data.access_token, refresh: data.refresh_token || params.refresh_token,
     expires: Date.now() + (Number(data.expires_in) || 3600) * 1000
   });
   if (!currentSession()) throw failure('Session Spotify fermée.', 401);
@@ -281,7 +297,7 @@ export async function token() {
     const start = generation;
     refreshing = exchange(session.id, {
       grant_type: 'refresh_token', refresh_token: session.refresh
-    }, session.since || 0).finally(() => { if (start === generation) refreshing = null; });
+    }, session.link).finally(() => { if (start === generation) refreshing = null; });
   }
   return refreshing;
 }
