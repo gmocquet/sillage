@@ -33,16 +33,12 @@ jobs:
           for f in dist/*.js; do node --check "$f"; done
       - name: Tester le lecteur, Spotify, les démos et les 74 repères
         run: node --test tests/*.test.mjs
-      - name: Préparer les seuls fichiers du site
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v4
-        with:
-          path: dist
   deploy:
     name: Publier en production
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: tests
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -51,6 +47,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Compiler avec la configuration de production
+        env:
+          SPOTIFY_CLIENT_ID: ${{ secrets.SPOTIFY_CLIENT_ID }}
+        run: node build.mjs
+      - name: Préparer les seuls fichiers du site
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
       - name: Publier la version testée
         id: deployment
         uses: actions/deploy-pages@v4
@@ -59,8 +70,9 @@ jobs:
           URL: ${{ steps.deployment.outputs.page_url }}
         run: |
           set -eu
-          for file in index.html app.js cues.js spotify.js audio/waves.json; do
+          for file in index.html app.js config.js cues.js spotify.js audio/waves.json; do
             curl --fail --silent --show-error --retry 5 --retry-all-errors --retry-delay 4 --max-time 20 "${URL%/}/$file?rev=$GITHUB_SHA" -o "$RUNNER_TEMP/$(basename "$file")"
           done
           grep -q 'Sillage V2' "$RUNNER_TEMP/index.html"
           grep -q 'castorsCues' "$RUNNER_TEMP/cues.js"
+          grep -Eq "clientId = '[a-f0-9]{32}'" "$RUNNER_TEMP/config.js"

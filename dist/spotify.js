@@ -1,7 +1,6 @@
 /* OAuth PKCE and Web API. Tokens stay in this tab. The pending login can be redeemed once in the same browser. */
 // The project directory is part of the OAuth callback on GitHub Pages.
 export const redirectURI = new URL('./', location.href || location.origin + '/').href;
-const CLIENT = 'sillage.spotify.client';
 const PENDING = 'sillage.spotify.login';
 const SESSION = 'sillage.spotify.session';
 const NAME = 'sillage.spotify.name';
@@ -17,6 +16,7 @@ const scopes = [
 ].join(' ');
 const expired = 'Ta session Spotify a expiré. Reconnecte-toi.';
 const noStorage = 'Autorise le stockage dans ton navigateur pour te connecter à Spotify.';
+let clientId = '';
 let generation = 0;
 let refreshing;
 let page;
@@ -36,9 +36,10 @@ function save(key, value) {
   catch { throw failure(noStorage); }
 }
 
-export function getClientId() {
-  try { return localStorage.getItem(CLIENT) || ''; }
-  catch { return ''; }
+export function configure(id) {
+  clientId = id;
+  // Earlier versions asked for the Client ID and kept it in the browser.
+  try { localStorage.removeItem('sillage.spotify.client'); } catch {}
 }
 
 function shared(key) {
@@ -134,18 +135,12 @@ function erase(storage) {
   for (const key of keys) if (key.startsWith('sillage.')) storage.removeItem(key);
 }
 
-// Leave nothing behind: tokens, name, Client ID and personal cues.
+// Leave nothing behind: tokens, name and personal cues.
 export function signOut() {
   logout();
   erase(sessionStorage);
   try { erase(localStorage); }
   catch { /* Blocked storage holds no data, and this tab is already signed out. */ }
-}
-
-export function forget() {
-  logout();
-  try { localStorage.removeItem(CLIENT); }
-  catch { throw failure(noStorage); }
 }
 
 export function cachedName() {
@@ -168,11 +163,8 @@ function base64url(bytes) {
   return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-export async function authorize(clientId, reviewAccount = false) {
-  const id = String(clientId || '').trim().toLowerCase();
-  if (!/^[a-f0-9]{32}$/.test(id)) {
-    throw failure('Le Client ID Spotify doit contenir 32 caractères, de 0 à 9 et de a à f.');
-  }
+export async function authorize(reviewAccount = false) {
+  if (!clientId) throw failure('Cette version de Sillage n’est pas reliée à Spotify. Il lui manque SPOTIFY_CLIENT_ID.');
   if (!globalThis.crypto?.subtle) throw failure('Ouvre cette page en HTTPS dans Safari ou Chrome.');
   const opened = openPage();
   const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -184,17 +176,16 @@ export async function authorize(clientId, reviewAccount = false) {
   try {
     logout();
     save(WAITING, state);
-    localStorage.setItem(CLIENT, id);
     if (confirm) localStorage.setItem(CONFIRM, '1');
     localStorage.setItem(PENDING, JSON.stringify({
-      state, verifier, id, created: Date.now(), beside: Boolean(opened)
+      state, verifier, id: clientId, created: Date.now(), beside: Boolean(opened)
     }));
   } catch {
     opened?.close();
     throw failure(noStorage);
   }
   const params = new URLSearchParams({
-    response_type: 'code', client_id: id, scope: scopes, redirect_uri: redirectURI,
+    response_type: 'code', client_id: clientId, scope: scopes, redirect_uri: redirectURI,
     state, code_challenge_method: 'S256', code_challenge: base64url(new Uint8Array(hash))
   });
   if (confirm) params.set('show_dialog', 'true');
@@ -252,11 +243,6 @@ export async function finishLogin() {
   try { sessionStorage.removeItem(WAITING); } catch {}
   try { localStorage.removeItem(CONFIRM); } catch {}
   return true;
-}
-
-export function needsSetup() {
-  try {return !getClientId() || sessionStorage.getItem(WAITING)!==null;}
-  catch {return true;}
 }
 
 function limited(until, reason) {
@@ -321,7 +307,7 @@ async function request(url, options) {
     : 'Playlist inaccessible. Les playlists éditoriales de Spotify ne sont pas disponibles ici.';
   if (key === 'oauth' && [400, 401, 403].includes(status)) {
     message = options.body.get('grant_type') === 'refresh_token' ? expired
-      : 'Connexion impossible. Vérifie le Client ID et l’URL de retour dans Spotify puis reconnecte-toi.';
+      : 'Connexion impossible. Vérifie l’URL de retour dans Spotify puis reconnecte-toi.';
   }
   throw failure(message, status);
 }

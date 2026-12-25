@@ -4,6 +4,7 @@ import {wave,paint,removeWaves} from './waves.js'
 import {Order} from './order.js'
 import {Account} from './account.js'
 import * as auth from './spotify.js'
+import {clientId} from './config.js'
 import {Playback,sameSong} from './playback.js'
 
 const $=id=>document.getElementById(id)
@@ -60,6 +61,7 @@ function resetSession(){
  player.destroy()
  if(wasLive)openDemo()
 }
+auth.configure(clientId)
 const account=new Account($('account'),$('accountText'),connect,accountMenu,resetSession)
 function accountMenu(name){
  modal(name,'<p class="identity"><span data-icon="spotify">'+icon('spotify')+'</span>Compte Spotify connecté</p>'+
@@ -67,7 +69,7 @@ function accountMenu(name){
  rowBtn('toDemo','play','Écouter la démo')+
  rowBtn('changeAccount','spotify','Changer de compte Spotify')+
  rowBtn('logout','logout','Se déconnecter')+
- '<p class="sm">Efface aussi le Client ID et tes repères personnels de ce navigateur, puis ouvre la page de déconnexion de Spotify.</p>')
+ '<p class="sm">Efface aussi tes repères personnels de ce navigateur, puis ferme ta session Spotify.</p>')
  bind('myLists',()=>library())
  bind('toDemo',()=>{openDemo();sheet.close()})
  bind('changeAccount',switchAccount)
@@ -81,12 +83,11 @@ function signOut(){
 async function switchAccount(){
  // End only this Sillage session. Never sign out other Spotify clients.
  account.logout()
- if(auth.needsSetup()||window.self!==window.top||/ChatGPT/i.test(navigator.userAgent))return connect()
- try{await auth.authorize(auth.getClientId(),true)}
+ if(window.self!==window.top||/ChatGPT/i.test(navigator.userAgent))return connect()
+ try{await auth.authorize(true)}
  catch(e){connect(e.message)}
 }
 function connect(message=''){
- const saved=auth.getClientId()
  const embedded=window.self!==window.top||/ChatGPT/i.test(navigator.userAgent)
  const ios=/iPhone|iPad|iPod/.test(navigator.userAgent)
  const openExternally=embedded?
@@ -97,13 +98,11 @@ function connect(message=''){
  const setup='<details class="details setup"><summary>Première utilisation ? Configurer Spotify</summary>'+
  '<p class="setup-intro">À faire une seule fois. Dans le <a target="_blank" rel="noopener noreferrer" href="https://developer.spotify.com/dashboard">tableau de bord Spotify</a>, ouvre ton application. Ajoute cette adresse aux <strong>Redirect URIs</strong> sans supprimer les autres, puis enregistre.</p>'+
  '<div class="copy"><code id="redirect" aria-label="Adresse de retour">'+escape(auth.redirectURI)+'</code><button id="copy" type="button">Copier</button></div>'+
- '<p class="setup-help">Vérifie que <strong>Web API</strong> et <strong>Web Playback SDK</strong> sont activés dans cette application, puis copie son <strong>Client ID</strong>. Ne saisis jamais le Client Secret.</p>'+
- (saved?rowBtn('forget','close','Oublier le Client ID'):'')+'</details>'
+ '<p class="setup-help">Vérifie que <strong>Web API</strong> et <strong>Web Playback SDK</strong> sont activés dans cette application.</p></details>'
  modal('Connexion à Spotify',
  (message?'<p role="alert" class="error">'+escape(message)+'</p>':'')+openExternally+
  (window.self!==window.top?'':(
- '<form id="login"><label for="client">Client ID public</label><input id="client" class="field" placeholder="Colle ton Client ID Spotify" autocapitalize="off" spellcheck="false" autocomplete="off" required value="'+escape(saved)+'">'+
- '<p id="loginError" class="error" role="alert" hidden></p>'+
+ '<form id="login"><p id="loginError" class="error" role="alert" hidden></p>'+
  '<button type="submit" class="cta"><span data-icon="spotify">'+icon('spotify')+'</span>Continuer avec Spotify</button></form>'+
  '<p class="sm">Ton e-mail et ton mot de passe se saisissent chez Spotify. Compte Premium requis.</p>'+setup)))
  const copy=async button=>{
@@ -124,11 +123,10 @@ function connect(message=''){
   e.preventDefault()
   const btn=$('login').querySelector('button');btn.disabled=true
   $('loginError').hidden=true
-  try{await auth.authorize($('client').value)}
+  try{await auth.authorize()}
   catch(e){$('loginError').textContent=e.message;$('loginError').hidden=false}
   finally{btn.disabled=false}
  }
- if(saved)bind('forget',()=>{auth.forget();account.render();connect()})
 }
 function playlistRow(p,i){
  return '<button class="row playlist-choice '+(p.id===list?.id?'chosen':'')+'" data-index="'+i+'">'+
@@ -191,7 +189,7 @@ async function library(refresh=false){
   (items.length?'<input class="field" type="search" id="playlistQuery" placeholder="Rechercher une playlist" aria-label="Rechercher une playlist">':error?'':'<p>Aucune playlist dans ta bibliothèque Spotify.</p>')+
   '<div id="options"></div>'+rowBtn('refresh','refresh','Actualiser')+
   (!auth.authorized()?rowBtn('again','spotify','Se reconnecter'):'')+'<h3>Sur cet appareil</h3>':
-  '<p>Connecte Spotify pour retrouver tes playlists, ou essaie le lecteur avec six morceaux de démo.</p><button class="cta" id="signin"><span data-icon="spotify">'+icon('spotify')+'</span>Se connecter</button>'+ (auth.getClientId()?rowBtn('configure','settings','Réglages Spotify'):''))+
+  '<p>Connecte Spotify pour retrouver tes playlists, ou essaie le lecteur avec six morceaux de démo.</p><button class="cta" id="signin"><span data-icon="spotify">'+icon('spotify')+'</span>Se connecter</button>'+rowBtn('configure','settings','Réglages Spotify'))+
   [0,1,2].map(i=>playlistRow(demoInfo(i),-1-i)).join('')
  if(connected){
   const render=()=>{
@@ -203,7 +201,7 @@ async function library(refresh=false){
   if($('playlistQuery'))$('playlistQuery').oninput=render
   bind('refresh',()=>library(true))
   if($('again'))bind('again',()=>connect())
- }else{bind('signin',()=>account.signIn());if($('configure'))bind('configure',()=>connect())}
+ }else{bind('signin',()=>account.signIn());bind('configure',()=>connect())}
  body.querySelectorAll('.playlist-choice[data-index^="-"]').forEach(btn=>{
   btn.classList.add('demo-choice')
   btn.onclick=()=>{const index=-1-Number(btn.dataset.index);if(list?.id!=='demo-'+index)openDemo(index);sheet.close()}
