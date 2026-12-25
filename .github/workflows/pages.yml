@@ -39,14 +39,14 @@ jobs:
         with:
           path: dist
   deploy:
-    name: Publier sur GitHub Pages
+    name: Publier en production
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: tests
     permissions:
       pages: write
       id-token: write
     environment:
-      name: github-pages
+      name: production
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     timeout-minutes: 10

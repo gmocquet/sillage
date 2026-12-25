@@ -28,7 +28,7 @@ La vérification et le lancement sont deux requêtes distinctes. Si un autre app
 
 ## Publication
 
-GitHub Actions vérifie les modules JavaScript et lance les tests sous Node.js 24 à chaque proposition de modification et à chaque mise à jour de la branche principale. Seul le contenu de `dist/` est déployé sur Pages après succès. Les tests simulent les échanges avec Spotify. Ils ne valident pas la sortie audio d’un appareil réel.
+GitHub Actions vérifie les modules JavaScript et lance les tests sous Node.js 24 à chaque proposition de modification et à chaque mise à jour de la branche principale. Seul le contenu de `dist/` est déployé sur Pages après succès. Le déploiement utilise l’environnement GitHub `production`, réservé à la branche `main`. Les tests simulent les échanges avec Spotify. Ils ne valident pas la sortie audio d’un appareil réel.
 
 ## Développement local
 
