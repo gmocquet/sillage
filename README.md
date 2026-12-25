@@ -12,6 +12,10 @@ https://gmocquet.github.io/sillage/
 
 Utilise uniquement le Client ID public. Saisis ton mot de passe chez Spotify. Sillage emploie le flux OAuth avec PKCE. Les playlists viennent du compte connecté et les jetons restent dans la session du navigateur. Les repères de lecture de Hockey Castors – Match sont publics et s’appliquent à cette playlist seulement. Les ajustements personnels restent dans ton navigateur.
 
+## Déconnexion
+
+**Se déconnecter** efface la session, le profil et les playlists de Sillage dans tous les onglets de ce navigateur. Spotify garde sa propre session. À la connexion suivante, il affiche donc le compte à confirmer au lieu de le reconnecter sans rien demander. Pour en utiliser un autre, choisis **Ce n’est pas vous ?** sur cette page. Les autres appareils et l’app Spotify restent connectés.
+
 ## Écoute sur plusieurs appareils
 
 [Spotify permet une écoute à la fois par compte](https://support.spotify.com/fr/article/supported-devices-for-spotify/). Sillage vérifie l’état du compte avant chaque commande, y compris les reprises et les changements de titre. Une reconnexion peut être nécessaire pour autoriser cette vérification (`user-read-playback-state`).

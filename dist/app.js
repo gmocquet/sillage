@@ -70,7 +70,7 @@ function accountMenu(name){
  bind('myLists',()=>library())
  bind('toDemo',()=>{openDemo();sheet.close()})
  bind('changeAccount',switchAccount)
- bind('logout',()=>{account.logout();notify('Compte déconnecté de Sillage V2.')})
+ bind('logout',()=>{account.signOut();notify('Compte déconnecté. Spotify te demandera de confirmer le compte à la prochaine connexion.')})
 }
 async function switchAccount(){
  // End only this Sillage session. Never sign out other Spotify clients.
@@ -720,7 +720,14 @@ setInterval(()=>{
   player.poll()
  }
 },85)
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){draw();if(live){player.poll()}}})
+// Another tab may have signed out while this one was hidden or frozen.
+function checkSession(){
+ if(auth.authorized())return
+ account.render()
+ if(live||playlistCache||$('logout')||$('options')||$('progress'))resetSession()
+}
+addEventListener('storage',checkSession)
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkSession();draw();if(live){player.poll()}}})
 async function start(){
  const pending=new URLSearchParams(location.search).has('code')
  const login=auth.finishLogin().then(()=>null,error=>error)
@@ -741,9 +748,8 @@ async function start(){
 }
 addEventListener('pageshow',e=>{
  if(e.persisted){
-  account.render()
-  if(!auth.authorized()&&(live||playlistCache||$('logout')||$('options')||$('progress')))resetSession()
-  else if(auth.authorized())account.refresh()
+  checkSession()
+  if(auth.authorized())account.refresh()
   if($('login'))$('login').querySelector('button').disabled=false
  }
 })

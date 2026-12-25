@@ -5,6 +5,7 @@ export function authorized(): boolean
 export function getClientId(): string
 export function authorize(clientId: string, reviewAccount?: boolean): Promise<void>
 export function logout(): void
+export function signOut(): void
 export function profile(): Promise<string>
 export function cachedName(): string
 export function needsSetup(): boolean

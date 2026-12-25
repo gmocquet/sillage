@@ -128,3 +128,83 @@ test('switching asks Spotify to show consent again without any player request',a
  assert.equal(requests.length,1)
  assert.equal(requests[0].url.pathname,'/api/token')
 })
+
+async function signIn(){
+ callback(await begin())
+ await auth.finishLogin()
+ assert.equal(auth.authorized(),true)
+}
+const dialog=()=>destination.searchParams.get('show_dialog')
+
+test('after a sign-out Spotify must show the account until a login succeeds',async()=>{
+ await signIn()
+ assert.equal(dialog(),null)
+ auth.signOut()
+ assert.equal(auth.authorized(),false)
+ assert.equal(auth.getClientId(),client)
+ // Going back without choosing an account must not restore the silent login.
+ await begin()
+ assert.equal(dialog(),'true')
+ callback(await begin(),{error:'access_denied'})
+ await assert.rejects(auth.finishLogin())
+ await signIn()
+ assert.equal(dialog(),'true')
+ // An expired session is not a sign-out: reconnecting stays a single tap.
+ auth.logout()
+ await begin()
+ assert.equal(dialog(),null)
+})
+
+test('leaving the account switch halfway still asks which account to use',async()=>{
+ await signIn()
+ await auth.authorize(client,true)
+ await begin()
+ assert.equal(dialog(),'true')
+})
+
+for(const [name,edit] of [['current',s=>s],['pre-update',({since,...s})=>s]]){
+ test('a sign-out reaches another tab holding a '+name+' session without breaking a new login',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000})
+  await signIn()
+  // Each tab has its own sessionStorage and module instance, and shares localStorage.
+  const copy=JSON.stringify(edit(JSON.parse(sessionStorage.getItem('sillage.spotify.session'))))
+  sessionStorage.setItem('sillage.spotify.session',copy)
+  const other=await import('../dist/spotify.js?tab='+name)
+  assert.equal(other.authorized(),true)
+  t.mock.timers.tick(1000)
+  auth.signOut()
+  const state=await begin()
+  sessionStorage.setItem('sillage.spotify.session',copy)
+  sessionStorage.setItem('sillage.spotify.name','"Test"')
+  requests.length=0
+  assert.equal(other.authorized(),false)
+  assert.equal(other.cachedName(),'')
+  await assert.rejects(other.playlists(),{status:401})
+  assert.equal(sessionStorage.getItem('sillage.spotify.session'),null)
+  assert.equal(sessionStorage.getItem('sillage.spotify.name'),null)
+  assert.equal(requests.length,0)
+  t.mock.timers.tick(1000)
+  callback(state)
+  assert.equal(await auth.finishLogin(),true)
+  assert.equal(auth.authorized(),true)
+ })
+}
+
+test('renewing a token does not outlive a sign-out made in another tab',async t=>{
+ t.mock.timers.enable({apis:['Date'],now:1_800_000_000_000})
+ await signIn()
+ const other=await import('../dist/spotify.js?tab=renewal')
+ t.mock.timers.tick(3_600_000)
+ const renewal=other.token()
+ localStorage.setItem('sillage.spotify.signedOut',String(Date.now()))
+ t.mock.timers.tick(1000)
+ await assert.rejects(renewal)
+ assert.equal(other.authorized(),false)
+})
+
+test('sign-out still clears this tab when shared storage is unavailable',async t=>{
+ await signIn()
+ t.mock.method(localStorage,'setItem',()=>{throw new DOMException('Full','QuotaExceededError')})
+ auth.signOut()
+ assert.equal(auth.authorized(),false)
+})
